@@ -19,6 +19,20 @@ type Overlay struct {
 	WIDTH     int    `yaml:"WIDTH"`
 	HEIGHT    int    `yaml:"HEIGHT"`
 }
+type Camera struct {
+	X        int    `yaml:"X"`
+	Y        int    `yaml:"Y"`
+	WIDTH    int    `yaml:"WIDTH"`
+	HEIGHT   int    `yaml:"HEIGHT"`
+	DeviceID string `yaml:"DeviceID"`
+	// Optional native capture parameters passed to the input device. Leave at
+	// zero/empty to let the device pick its default. Set these to a combination
+	// the camera actually supports if the default fails to deliver frames.
+	CaptureWidth  int    `yaml:"CaptureWidth"`
+	CaptureHeight int    `yaml:"CaptureHeight"`
+	Framerate     int    `yaml:"Framerate"`
+	InputFormat   string `yaml:"InputFormat"` // dshow vcodec, e.g. "mjpeg"
+}
 
 type Config struct {
 	VirtualKeyboardActive bool               `yaml:"VirtualKeyboardActive"`
@@ -33,6 +47,7 @@ type Config struct {
 	LogLevel              string             `yaml:"LogLevel"`
 	ResourceUrl           string             `yaml:"ResourceUrl"`
 	DatabaseClient        string             `yaml:"DatabaseClient"`
+	Cameras               map[string]*Camera `yaml:"Cameras"`
 	Overlay               Overlay            `yaml:"Overlay"`
 }
 

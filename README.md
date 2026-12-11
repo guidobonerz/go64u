@@ -304,7 +304,28 @@ On Windows, files can be dragged and dropped onto a device monitor. The file is 
 
 - **Recording**: Saves as MP4 to the configured `RecordingFolder`
 - **Casting**: Streams live to configured platforms (e.g. Twitch) via the `StreamingTargets` configuration
-- Both use the `StreamRenderer` for video encoding, audio mixing, and optional overlay compositing
+- Both use the `StreamRenderer` for video encoding, audio mixing, and optional overlay + USB camera compositing
+
+### USB Cameras (Overlay)
+
+One or more USB webcams can be configured under the `Cameras` map. Each entry is
+captured via FFmpeg (`dshow` on Windows / `v4l2` on Linux), scaled to the
+configured size, and composited into the stream at the given position. Cameras
+are drawn **under** the overlay PNG, so the overlay should have a transparent
+window at each camera rectangle to frame it.
+
+- Activate cameras at runtime from the **camera dropdown** in the toolbar
+  (a checkbox per configured camera). A live preview of each active camera is
+  shown at the bottom of the device sidebar, under the device cards.
+- Only **active** cameras are composited, and only while the overlay is rendered
+  (the full-size output path).
+- `DeviceID` must match the device name exactly. On Windows list cameras with:
+  `ffmpeg -list_devices true -f dshow -i dummy`
+- `CaptureWidth`, `CaptureHeight`, `Framerate` and `InputFormat` are optional.
+  Leave them unset to let the device pick its default; set them to a combination
+  the camera actually supports if the default fails to deliver frames. Some
+  cameras expose no raw pin and need `InputFormat: mjpeg` together with a listed
+  resolution (e.g. `1280x720@30`).
 
 ### Audio System
 
@@ -374,6 +395,25 @@ Overlay:
   Y: 100
   WIDTH: 1536
   HEIGHT: 1088
+Cameras:
+  webcam:                       # map key = label shown in the camera dropdown
+    DeviceID: "HD WebCam"       # exact dshow (Windows) / v4l2 (Linux) device name
+    X: 980                      # position in the 1280x720 output frame
+    Y: 60
+    WIDTH: 280
+    HEIGHT: 210
+    # Optional native capture parameters (leave unset for the device default):
+    CaptureWidth: 1280
+    CaptureHeight: 720
+    Framerate: 30
+    InputFormat: mjpeg          # dshow vcodec, e.g. "mjpeg" for cameras without a raw pin
+  moderator:                    # add as many cameras as you like
+    DeviceID: "Insta360 Link"
+    X: 980
+    Y: 290
+    WIDTH: 280
+    HEIGHT: 210
+    InputFormat: mjpeg
 ```
 
 > **Note:** If you have more than one Ultimate64 board, you have to choose different ports for each board.
