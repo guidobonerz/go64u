@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	gioui.org v0.10.3
-	github.com/asticode/go-astiav v0.43.0
+	github.com/asticode/go-astiav v0.42.0
 	github.com/dustin/go-humanize v1.1.0
 	github.com/ebitengine/oto/v3 v3.5.1
 	github.com/fogleman/gg v1.3.0

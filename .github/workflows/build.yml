@@ -1,16 +1,15 @@
 name: build
 
+# Binaries werden nur für neue Versions-Tags (v*) gebaut — nicht bei Pushes auf
+# main und nicht für Pull Requests. workflow_dispatch bleibt für einen manuellen
+# Testlauf (baut die Artefakte, erstellt aber kein Release).
 on:
   push:
-    branches: [main]
     tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
-# Verhindert, dass ein Tag-Push, der gleichzeitig auf main landet, den Workflow
-# zweimal startet. Gleichzeitig werden ältere Läufe auf demselben Ref abgebrochen,
-# wenn ein neuer Push kommt — spart CI-Minuten bei schnellen Folge-Pushes.
+# Ältere Läufe auf demselben Ref werden abgebrochen, wenn ein neuer startet
+# (z. B. ein Tag wird verschoben und erneut gepusht).
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
