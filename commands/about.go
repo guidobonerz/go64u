@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 
 	"drazil.de/go64u/config"
 	"drazil.de/go64u/network"
+	"drazil.de/go64u/streams"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -66,4 +68,65 @@ func DeviceInfoCommand() *cobra.Command {
 			fmt.Printf("Unique ID        : %s\n", deviceInfo.UniqueID)
 		},
 	}
+}
+func CameraInfoCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:     "caminfo",
+		Short:   "Show Camera Info",
+		Long:    "Show Camera Info",
+		GroupID: "external",
+		Args:    cobra.ExactArgs(0),
+		Run: func(cmd *cobra.Command, args []string) {
+			cameras := config.GetConfig().Cameras
+			fmt.Print("\n** Camera Information **\n\n")
+			if len(cameras) == 0 {
+				fmt.Println("No cameras configured.")
+				return
+			}
+
+			names := make([]string, 0, len(cameras))
+			for name := range cameras {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+
+			for _, name := range names {
+				cam := cameras[name]
+				fmt.Printf("Camera           : %s\n", name)
+				fmt.Printf("Device ID        : %s\n", cam.DeviceID)
+
+				// Read the actual parameters straight from the device.
+				probe, err := streams.ProbeCamera(name)
+				if err != nil {
+					fmt.Printf("Status           : unavailable (%v)\n\n", err)
+					continue
+				}
+				fmt.Printf("Resolution       : %dx%d (%s)\n", probe.Width, probe.Height, aspectRatio(probe.Width, probe.Height))
+				if probe.Framerate > 0 {
+					fmt.Printf("Framerate        : %.2f fps\n", probe.Framerate)
+				} else {
+					fmt.Printf("Framerate        : unknown\n")
+				}
+				fmt.Printf("Codec            : %s\n", probe.Codec)
+				fmt.Printf("Pixel Format     : %s\n", probe.PixelFmt)
+				fmt.Printf("Overlay Position : %d,%d\n\n", cam.X, cam.Y)
+			}
+		},
+	}
+}
+
+// aspectRatio returns a reduced "w:h" ratio string for the given dimensions.
+func aspectRatio(w, h int) string {
+	if w <= 0 || h <= 0 {
+		return "n/a"
+	}
+	g := gcd(w, h)
+	return fmt.Sprintf("%d:%d", w/g, h/g)
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
 }

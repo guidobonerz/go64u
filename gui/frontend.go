@@ -27,6 +27,7 @@ import (
 	"gioui.org/app"
 	"gioui.org/f32"
 	"gioui.org/font"
+	"gioui.org/font/gofont"
 	"gioui.org/font/opentype"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
@@ -49,6 +50,7 @@ import (
 type guiApp struct {
 	window          *app.Window
 	theme           *material.Theme
+	kbTheme         *material.Theme // C64 font, virtual keyboard only
 	otoCtx          *oto.Context
 	devices         []deviceUI
 	mu              sync.RWMutex
@@ -68,6 +70,11 @@ type guiApp struct {
 	keyFocusTag     struct{}
 
 	linuxFixedSize bool
+
+	cameraMenuBtn  widget.Clickable
+	cameraMenuOpen bool
+	cameraChecks   map[string]*widget.Bool // per-camera activation checkbox
+	cameraRGBA     map[string]*image.RGBA  // per-camera thumbnail buffers (UI thread only)
 
 	monStats monitorStats
 }
@@ -225,45 +232,56 @@ type rawFrameMsg struct {
 }
 
 type deviceUI struct {
-	name          string
-	description   string
-	device        *config.Device
-	toggle        widget.Clickable
-	active        bool
-	waveform      []byte
-	sidSockets    int       // number of enabled SID sockets (2 => stereo, else mono)
-	specPeaksL    []float32 // falling peak-hold per bar, left channel (UI thread only)
-	specPeaksR    []float32 // falling peak-hold per bar, right channel (UI thread only)
-	frameQueue    []monitorFrame
-	shownFrame    monitorFrame
-	nextFrameDue  time.Time
-	videoActive   bool
-	audioPlaying  bool
-	audioStopCh   chan struct{}
-	audioMonitor  bool
-	videoMonitor  bool
-	recording     bool
-	casting       bool
-	overlayOn     bool
-	crtOn         bool
-	recRenderer   *streams.StreamRenderer
-	castRenderer  *streams.StreamRenderer
-	rawFrameCh    chan rawFrameMsg
-	audioBtn      widget.Clickable
-	videoBtn      widget.Clickable
-	recBtn        widget.Clickable
-	castBtn       widget.Clickable
-	overlayBtn    widget.Clickable
-	snapBtn       widget.Clickable
-	crtBtn        widget.Clickable
-	resetBtn      widget.Clickable
-	poweroffBtn   widget.Clickable
-	cardClick     widget.Clickable
-	monitorClick  widget.Clickable
-	analyzerClick widget.Clickable
-	spectrumMode  bool // runtime wave/spectrum toggle (seeded from SoundAnalyzer)
-	pauseBtn      widget.Clickable
-	paused        bool
+	name         string
+	description  string
+	device       *config.Device
+	toggle       widget.Clickable
+	active       bool
+	waveform     []byte
+	sidSockets   int       // number of enabled SID sockets (2 => stereo, else mono)
+	specPeaksL   []float32 // falling peak-hold per bar, left channel (UI thread only)
+	specPeaksR   []float32 // falling peak-hold per bar, right channel (UI thread only)
+	frameQueue   []monitorFrame
+	shownFrame   monitorFrame
+	nextFrameDue time.Time
+	videoActive  bool
+	audioPlaying bool
+	audioStopCh  chan struct{}
+	audioMonitor bool
+	videoMonitor bool
+	recording    bool
+	casting      bool
+	overlayOn    bool
+	crtOn        bool
+	recRenderer  *streams.StreamRenderer
+	castRenderer *streams.StreamRenderer
+	rawFrameCh   chan rawFrameMsg
+
+	// Cast video source selector: "" / "ultimate" = C64 video, "screen" =
+	// desktop, "window" = the window named by castWindowTitle.
+	castSource         string
+	castWindowTitle    string
+	castRestartPending bool // source changed while casting; restart in the event phase
+	sourceMenuBtn      widget.Clickable
+	sourceMenuOpen     bool
+	sourceWindows      []string            // window titles captured when the menu opened
+	sourceItemClicks   []*widget.Clickable // one per popup row, persists across frames
+	sourceList         widget.List         // scroll state for the (possibly long) source list
+	audioBtn           widget.Clickable
+	videoBtn           widget.Clickable
+	recBtn             widget.Clickable
+	castBtn            widget.Clickable
+	overlayBtn         widget.Clickable
+	snapBtn            widget.Clickable
+	crtBtn             widget.Clickable
+	resetBtn           widget.Clickable
+	poweroffBtn        widget.Clickable
+	cardClick          widget.Clickable
+	monitorClick       widget.Clickable
+	analyzerClick      widget.Clickable
+	spectrumMode       bool // runtime wave/spectrum toggle (seeded from SoundAnalyzer)
+	pauseBtn           widget.Clickable
+	paused             bool
 
 	testCardOp    paint.ImageOp // per-device test pattern with its name box (lazily built)
 	testCardReady bool
@@ -301,6 +319,8 @@ var (
 	iconOverlay, _       = widget.NewIcon(icons.MapsLayers)
 	iconOverlayOff, _    = widget.NewIcon(icons.MapsLayersClear)
 	iconCamera, _        = widget.NewIcon(icons.ImagePhotoCamera)
+	iconCameraMenu, _    = widget.NewIcon(icons.AVVideocam)
+	iconSource, _        = widget.NewIcon(icons.HardwareDesktopWindows)
 	iconCrt, _           = widget.NewIcon(icons.HardwareTV)
 	iconPause, _         = widget.NewIcon(icons.AVPause)
 	iconReset, _         = widget.NewIcon(icons.NavigationRefresh)
@@ -319,6 +339,9 @@ func Run() {
 		enableFileDrop("go64u - monitor", func(x, y int, name string, data []byte) {
 			go a.handleDrop(x, y, name, data)
 		})
+
+		// Redraw the camera thumbnails when active cameras produce new frames.
+		streams.SetCameraFrameCallback(func() { a.window.Invalidate() })
 
 		a.run()
 		os.Exit(0)
@@ -412,15 +435,24 @@ func newApp() *guiApp {
 	if err != nil {
 		panic(err)
 	}
-	shaper := text.NewShaper(text.WithCollection([]font.FontFace{
-		{Font: font.Font{Typeface: C64ProTypeface}, Face: c64Face},
-	}))
 
+	// The app UI uses the standard Go font. The C64 font is reserved for the
+	// virtual keyboard only, so it lives in a separate theme/shaper.
 	th := material.NewTheme()
-	th.Shaper = shaper
+	th.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
 	th.TextSize = unit.Sp(16)
 	th.Palette.Fg = colorText
 	th.Palette.Bg = colorBackground
+
+	// Keyboard theme: the C64 face only, so the virtual keyboard renders in the
+	// C64 style exactly as before (the rest of the app uses the Go font above).
+	kbTheme := material.NewTheme()
+	kbTheme.Shaper = text.NewShaper(text.WithCollection([]font.FontFace{
+		{Font: font.Font{Typeface: C64ProTypeface}, Face: c64Face},
+	}))
+	kbTheme.TextSize = unit.Sp(16)
+	kbTheme.Palette.Fg = colorText
+	kbTheme.Palette.Bg = colorBackground
 
 	devices := BuildDeviceList()
 	hasOverlay := config.GetConfig().Overlay.ImagePath != ""
@@ -437,7 +469,12 @@ func newApp() *guiApp {
 		panic(err)
 	}
 
-	maxW, maxH := computeTargetSize(kb, len(devices), true)
+	// The virtual keyboard is hidden by default; set VirtualKeyboardActive: true
+	// in the config to start with it shown.
+	kbVisible := config.GetConfig().VirtualKeyboardActive
+	// A single device starts expanded (one monitor panel); multiple devices start
+	// in the grid. Either way the initial panel count equals the device count.
+	maxW, maxH := computeTargetSize(kb, len(devices), len(devices), kbVisible)
 
 	w := new(app.Window)
 	opts := []app.Option{
@@ -461,11 +498,12 @@ func newApp() *guiApp {
 	a := &guiApp{
 		window:          w,
 		theme:           th,
+		kbTheme:         kbTheme,
 		otoCtx:          otoCtx,
 		devices:         devices,
 		selectedIdx:     selectedIdx,
 		keyboard:        kb,
-		keyboardVisible: true,
+		keyboardVisible: kbVisible,
 		linuxFixedSize:  runtime.GOOS == "linux",
 		// A single configured device has no cards to switch between, so start in
 		// expand mode and show its monitor full-size.
@@ -650,7 +688,11 @@ func (a *guiApp) run() {
 	}
 }
 
-func computeTargetSize(kb *VirtualKeyboard, monitorPanels int, keyboardVisible bool) (w, h unit.Dp) {
+// computeTargetSize computes the window size. deviceCount controls whether the
+// left device-card column is reserved (hidden for a single device); monitorPanels
+// is the number of panels actually shown in the monitor grid, which is 1 in
+// expansion mode and therefore drives the grid (and window) height.
+func computeTargetSize(kb *VirtualKeyboard, deviceCount, monitorPanels int, keyboardVisible bool) (w, h unit.Dp) {
 	const (
 		insetH      = unit.Dp(20)
 		insetW      = unit.Dp(20)
@@ -670,7 +712,7 @@ func computeTargetSize(kb *VirtualKeyboard, monitorPanels int, keyboardVisible b
 	// With a single configured device the left device-card column is hidden, so
 	// it must not be reserved in the window width either.
 	leftW := cardsW + columnGapW
-	if monitorPanels <= 1 {
+	if deviceCount <= 1 {
 		leftW = 0
 	}
 	rightW := defaultW - insetW - leftW
@@ -702,13 +744,14 @@ func (a *guiApp) syncWindowSize() {
 	if a.linuxFixedSize {
 		return
 	}
-	// Size for the full device grid regardless of expansion state, so toggling
-	// expand never changes the computed size — otherwise expanding then
-	// reverting would snap the window back and clobber a manual resize.
+	// Size to the panels actually shown: in expansion mode the single full-width
+	// monitor is taller than the grid, so the window must grow to fit it. The
+	// device-card column stays reserved based on the device count.
 	a.mu.RLock()
-	panels := len(a.devices)
+	deviceCount := len(a.devices)
+	monitorPanels := len(a.monitorPanelsLocked())
 	a.mu.RUnlock()
-	w, h := computeTargetSize(a.keyboard, panels, a.keyboardVisible)
+	w, h := computeTargetSize(a.keyboard, deviceCount, monitorPanels, a.keyboardVisible)
 	if w == a.lastWindowW && h == a.lastWindowH {
 		return
 	}
@@ -781,7 +824,7 @@ func (a *guiApp) layoutRoot(gtx layout.Context) layout.Dimensions {
 								return layout.Dimensions{}
 							}
 							return layout.Inset{Top: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return a.keyboard.Layout(a.theme, gtx)
+								return a.keyboard.Layout(a.kbTheme, gtx)
 							})
 						}),
 					)
@@ -809,6 +852,10 @@ func (a *guiApp) layoutRoot(gtx layout.Context) layout.Dimensions {
 								}))
 							}
 						}
+						// Live previews of the active cameras at the bottom of the sidebar.
+						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return a.layoutCameraSidebar(gtx)
+						}))
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 					}),
 
@@ -896,6 +943,8 @@ func (a *guiApp) layoutTopToolbar(gtx layout.Context) layout.Dimensions {
 		a.hint = "Record the stream to a file"
 	case dev.castBtn.Hovered():
 		a.hint = "Cast the stream to a streaming platform"
+	case dev.sourceMenuBtn.Hovered():
+		a.hint = "Choose cast source: Ultimate, screen, or a window"
 	case dev.overlayBtn.Hovered():
 		a.hint = "Toggle overlay image on cast / recording"
 	case dev.crtBtn.Hovered():
@@ -974,6 +1023,16 @@ func (a *guiApp) layoutTopToolbar(gtx layout.Context) layout.Dimensions {
 				} else {
 					a.stopCasting(dev)
 				}
+			}
+		}
+		// A source change made in the picker popup is applied here, in the event
+		// phase, rather than from inside the deferred popup layout macro: tearing
+		// down the FFmpeg pipeline (Shutdown) from within op recording crashes.
+		if dev.castRestartPending {
+			dev.castRestartPending = false
+			if dev.casting {
+				a.stopCasting(dev)
+				a.startCasting(dev)
 			}
 		}
 
@@ -1096,10 +1155,20 @@ func (a *guiApp) layoutTopToolbar(gtx layout.Context) layout.Dimensions {
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						// Always interactive (like the camera menu): the cast source
+						// is picked before casting, independent of online state.
+						return a.layoutSourceMenu(gtx, dev)
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						if !enabled {
 							return layoutGrayIcon(gtx, iconOverlayOff, unit.Dp(28))
 						}
 						return a.layoutIconButton(gtx, &dev.overlayBtn, dev.overlayOn, dev.active, iconOverlay, iconOverlayOff)
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return a.layoutCameraMenu(gtx)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1257,6 +1326,285 @@ func (a *guiApp) layoutIconButton(gtx layout.Context, btn *widget.Clickable, act
 		}
 		return layout.Dimensions{Size: image.Pt(size, size)}
 	})
+}
+
+// layoutCameraSidebar stacks a live preview of each active camera at the bottom
+// of the device-card sidebar. Returns zero size when no camera is active.
+func (a *guiApp) layoutCameraSidebar(gtx layout.Context) layout.Dimensions {
+	var children []layout.FlexChild
+	for _, name := range streams.CameraNames() {
+		if !streams.CameraActive(name) {
+			continue
+		}
+		n := name
+		if len(children) > 0 {
+			children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
+		}
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return a.layoutCameraPreview(gtx, n)
+		}))
+	}
+	if len(children) == 0 {
+		return layout.Dimensions{}
+	}
+	return layout.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	})
+}
+
+// layoutCameraPreview draws one active camera's live frame at the full sidebar
+// width, scaled to the camera's aspect ratio.
+func (a *guiApp) layoutCameraPreview(gtx layout.Context, name string) layout.Dimensions {
+	cam := config.GetConfig().Cameras[name]
+	if cam == nil || cam.WIDTH <= 0 || cam.HEIGHT <= 0 {
+		return layout.Dimensions{}
+	}
+	w := gtx.Constraints.Max.X
+	ph := w * cam.HEIGHT / cam.WIDTH
+	if ph <= 0 {
+		ph = w
+	}
+	sz := image.Pt(w, ph)
+
+	func() {
+		defer clip.Rect{Max: sz}.Push(gtx.Ops).Pop()
+		paint.Fill(gtx.Ops, colorWaveformBg)
+	}()
+
+	if a.cameraRGBA == nil {
+		a.cameraRGBA = map[string]*image.RGBA{}
+	}
+	if img, ok := streams.CameraImage(name, a.cameraRGBA[name]); ok {
+		a.cameraRGBA[name] = img
+		defer clip.Rect{Max: sz}.Push(gtx.Ops).Pop()
+		imgOp := paint.NewImageOp(img)
+		fsz := imgOp.Size()
+		sx := float32(w) / float32(fsz.X)
+		sy := float32(ph) / float32(fsz.Y)
+		imgOp.Add(gtx.Ops)
+		aff := op.Affine(f32.Affine2D{}.Scale(f32.Pt(0, 0), f32.Pt(sx, sy))).Push(gtx.Ops)
+		paint.PaintOp{}.Add(gtx.Ops)
+		aff.Pop()
+	}
+
+	return layout.Dimensions{Size: sz}
+}
+
+// layoutCameraMenu renders the camera dropdown button; clicking it opens a
+// floating panel of checkboxes to activate/deactivate each configured camera.
+func (a *guiApp) layoutCameraMenu(gtx layout.Context) layout.Dimensions {
+	if len(streams.CameraNames()) == 0 {
+		return layoutGrayIcon(gtx, iconCameraMenu, unit.Dp(28))
+	}
+	if a.cameraMenuBtn.Clicked(gtx) {
+		a.cameraMenuOpen = !a.cameraMenuOpen
+	}
+	dims := a.layoutIconButton(gtx, &a.cameraMenuBtn, a.cameraMenuOpen, true, iconCameraMenu, iconCameraMenu)
+
+	if a.cameraMenuOpen {
+		// Draw the popup on top, just below the button, via a deferred macro.
+		macro := op.Record(gtx.Ops)
+		a.layoutCameraPopup(gtx)
+		call := macro.Stop()
+		off := op.Offset(image.Pt(0, dims.Size.Y+4)).Push(gtx.Ops)
+		op.Defer(gtx.Ops, call)
+		off.Pop()
+	}
+	return dims
+}
+
+func (a *guiApp) layoutCameraPopup(gtx layout.Context) layout.Dimensions {
+	if a.cameraChecks == nil {
+		a.cameraChecks = map[string]*widget.Bool{}
+	}
+	w := gtx.Dp(unit.Dp(220))
+	gtx.Constraints.Min.X = w
+	gtx.Constraints.Max.X = w
+
+	names := streams.CameraNames()
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, gtx.Dp(unit.Dp(6))).Push(gtx.Ops).Pop()
+			paint.Fill(gtx.Ops, colorCardBg)
+			return layout.Dimensions{Size: gtx.Constraints.Min}
+		}),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min.X = w
+			return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				children := make([]layout.FlexChild, 0, len(names)*2)
+				for _, name := range names {
+					n := name
+					cb := a.cameraChecks[n]
+					if cb == nil {
+						cb = new(widget.Bool)
+						cb.Value = streams.CameraActive(n)
+						a.cameraChecks[n] = cb
+					}
+					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if cb.Update(gtx) {
+							streams.SetCameraActive(n, cb.Value)
+							a.window.Invalidate()
+						}
+						return material.CheckBox(a.theme, cb, n).Layout(gtx)
+					}))
+					children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout))
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+			})
+		}),
+	)
+}
+
+// sourceItem is one row in the cast-source picker.
+type sourceItem struct {
+	label  string
+	source string // streams.SourceUltimate / SourceScreen / SourceWindow
+	window string // window title for SourceWindow rows
+}
+
+func buildSourceItems(windows []string) []sourceItem {
+	items := []sourceItem{
+		{label: "Ultimate", source: streams.SourceUltimate},
+		{label: "Screen", source: streams.SourceScreen},
+	}
+	for _, w := range windows {
+		items = append(items, sourceItem{label: middleEllipsis(w, 44), source: streams.SourceWindow, window: w})
+	}
+	return items
+}
+
+// middleEllipsis shortens s to at most max runes, keeping both ends. Window
+// titles often carry the document up front and the app name at the end (e.g.
+// "… - Visual Studio Code"), so a middle cut keeps both recognizable.
+func middleEllipsis(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max < 5 {
+		return string(r[:max])
+	}
+	head := (max - 1) / 2
+	tail := max - 1 - head
+	return string(r[:head]) + "…" + string(r[len(r)-tail:])
+}
+
+func (dev *deviceUI) sourceMatches(it sourceItem) bool {
+	cur := dev.castSource
+	if cur == "" {
+		cur = streams.SourceUltimate
+	}
+	if it.source != cur {
+		return false
+	}
+	if it.source == streams.SourceWindow {
+		return dev.castWindowTitle == it.window
+	}
+	return true
+}
+
+// layoutSourceMenu is the toolbar button that opens the cast-source picker
+// (Ultimate / Screen / a specific window). Selecting a source while casting
+// restarts the cast on the new source.
+func (a *guiApp) layoutSourceMenu(gtx layout.Context, dev *deviceUI) layout.Dimensions {
+	if dev.sourceMenuBtn.Clicked(gtx) {
+		dev.sourceMenuOpen = !dev.sourceMenuOpen
+		if dev.sourceMenuOpen {
+			// Enumerate windows OFF the UI thread: GetWindowText sends a
+			// synchronous WM_GETTEXT to same-process windows, which re-enters the
+			// event loop and hangs if done here. The popup opens immediately with
+			// Ultimate/Screen and fills in the window list when the scan returns.
+			go func() {
+				ws := streams.ListWindows()
+				a.mu.Lock()
+				dev.sourceWindows = ws
+				a.mu.Unlock()
+				a.window.Invalidate()
+			}()
+		}
+	}
+	dims := a.layoutIconButton(gtx, &dev.sourceMenuBtn, dev.sourceMenuOpen, true, iconSource, iconSource)
+
+	if dev.sourceMenuOpen {
+		macro := op.Record(gtx.Ops)
+		a.layoutSourcePopup(gtx, dev)
+		call := macro.Stop()
+		off := op.Offset(image.Pt(0, dims.Size.Y+4)).Push(gtx.Ops)
+		op.Defer(gtx.Ops, call)
+		off.Pop()
+	}
+	return dims
+}
+
+func (a *guiApp) layoutSourcePopup(gtx layout.Context, dev *deviceUI) layout.Dimensions {
+	a.mu.RLock()
+	windows := dev.sourceWindows
+	a.mu.RUnlock()
+	items := buildSourceItems(windows)
+	for len(dev.sourceItemClicks) < len(items) {
+		dev.sourceItemClicks = append(dev.sourceItemClicks, new(widget.Clickable))
+	}
+
+	// Bound the popup height and scroll when there are many windows, otherwise a
+	// long list runs off the bottom of the app window and entries (e.g. VS Code)
+	// become unreachable.
+	const maxVisible = 12
+	w := gtx.Dp(unit.Dp(340))
+	rowH := gtx.Dp(unit.Dp(26))
+	inset := gtx.Dp(unit.Dp(8))
+	visible := len(items)
+	if visible > maxVisible {
+		visible = maxVisible
+	}
+	totalH := rowH*visible + 2*inset
+	sz := image.Pt(w, totalH)
+	gtx.Constraints = layout.Exact(sz)
+
+	dev.sourceList.Axis = layout.Vertical
+
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			defer clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(unit.Dp(6))).Push(gtx.Ops).Pop()
+			paint.Fill(gtx.Ops, colorCardBg)
+			return layout.Dimensions{Size: sz}
+		}),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Exact(sz)
+			return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return material.List(a.theme, &dev.sourceList).Layout(gtx, len(items), func(gtx layout.Context, i int) layout.Dimensions {
+					it := items[i]
+					clk := dev.sourceItemClicks[i]
+					if clk.Clicked(gtx) {
+						changed := !dev.sourceMatches(it)
+						dev.castSource = it.source
+						dev.castWindowTitle = it.window
+						dev.sourceMenuOpen = false
+						// Defer any live-cast restart to the event phase; doing it
+						// here (inside the popup's op-recording macro) crashes.
+						if changed && dev.casting {
+							dev.castRestartPending = true
+						}
+						a.window.Invalidate()
+					}
+					marker := "○  " // ○
+					col := colorText
+					if dev.sourceMatches(it) {
+						marker = "●  " // ●
+						col = colorActive
+					}
+					label := marker + it.label
+					return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							lbl := material.Label(a.theme, unit.Sp(15), label)
+							lbl.Color = col
+							lbl.MaxLines = 1
+							return lbl.Layout(gtx)
+						})
+					})
+				})
+			})
+		}),
+	)
 }
 
 // layoutWaveform is the audio analyzer slot: clicking it toggles between the
@@ -1569,6 +1917,10 @@ func (a *guiApp) layoutVideoMonitor(gtx layout.Context) layout.Dimensions {
 	type panel struct {
 		idx int
 		op  paint.ImageOp
+		// CRT panels: op is the base layer; add is composited on top of the
+		// scanline strip (see renderCRT).
+		crt bool
+		add paint.ImageOp
 	}
 	var panels []panel
 	anyLive := false
@@ -1578,6 +1930,8 @@ func (a *guiApp) layoutVideoMonitor(gtx layout.Context) layout.Dimensions {
 		dev := &a.devices[i]
 		confirmedOffline := !dev.online && !dev.lastChecked.IsZero()
 		pop := a.deviceTestCard(dev)
+		var crtAdd paint.ImageOp
+		crt := false
 		live := false
 		if dev.videoActive {
 			if !gtx.Now.Before(dev.nextFrameDue) {
@@ -1599,10 +1953,12 @@ func (a *guiApp) layoutVideoMonitor(gtx layout.Context) layout.Dimensions {
 			}
 			if dev.shownFrame.img != nil && !confirmedOffline {
 				pop = dev.shownFrame.op
+				crt = dev.shownFrame.crt
+				crtAdd = dev.shownFrame.addOp
 				live = true
 			}
 		}
-		panels = append(panels, panel{idx: i, op: pop})
+		panels = append(panels, panel{idx: i, op: pop, crt: crt, add: crtAdd})
 		if live {
 			anyLive = true
 		}
@@ -1702,17 +2058,13 @@ func (a *guiApp) layoutVideoMonitor(gtx layout.Context) layout.Dimensions {
 			SE:   borderRadius, SW: borderRadius, NE: borderRadius, NW: borderRadius,
 		}.Push(gtx.Ops)
 
-		fsz := p.op.Size()
-		scaleX := float32(cellW) / float32(fsz.X)
-		scaleY := float32(cellH) / float32(fsz.Y)
-		p.op.Add(gtx.Ops)
-		t := f32.Affine2D{}.Scale(f32.Pt(0, 0), f32.Pt(scaleX, scaleY))
-		// Scope the scale transform so it doesn't leak past clipStack.Pop into
-		// the click overlay below — an unscoped Add would scale/shift the
-		// panel's hit area and make monitor clicks miss.
-		aff := op.Affine(t).Push(gtx.Ops)
-		paint.PaintOp{}.Add(gtx.Ops)
-		aff.Pop()
+		paintStretched(gtx.Ops, p.op, cellW, cellH)
+		if p.crt {
+			// The GPU does the CRT composition: blank the dark scanlines of
+			// the base layer, then add the dark-scanline layer on top.
+			paintStretched(gtx.Ops, crtStripOp(), cellW, cellH)
+			paintStretched(gtx.Ops, p.add, cellW, cellH)
+		}
 
 		clipStack.Pop()
 
@@ -1735,11 +2087,34 @@ func (a *guiApp) layoutVideoMonitor(gtx layout.Context) layout.Dimensions {
 	return layout.Dimensions{Size: sz}
 }
 
+// paintStretched draws img scaled to w x h at the current offset. The scale
+// transform is scoped so it doesn't leak into later ops — an unscoped Add
+// would scale/shift e.g. a panel's click area and make clicks miss.
+func paintStretched(ops *op.Ops, img paint.ImageOp, w, h int) {
+	sz := img.Size()
+	if sz.X == 0 || sz.Y == 0 {
+		return
+	}
+	img.Add(ops)
+	t := f32.Affine2D{}.Scale(f32.Pt(0, 0), f32.Pt(float32(w)/float32(sz.X), float32(h)/float32(sz.Y)))
+	aff := op.Affine(t).Push(ops)
+	paint.PaintOp{}.Add(ops)
+	aff.Pop()
+}
+
+// videoMonitorScale is the number of scanline rows per C64 pixel row in CRT
+// mode. The GPU composition below relies on it being 3: one dark row followed
+// by two equally bright rows.
 const videoMonitorScale = 3
 
 type monitorFrame struct {
 	op  paint.ImageOp
 	img *image.RGBA
+
+	// CRT mode: img/op is the base layer and add/addOp the additive layer.
+	crt   bool
+	addOp paint.ImageOp
+	add   *image.RGBA
 }
 
 const monitorBufs = 5
@@ -1751,8 +2126,15 @@ type guiVideoRenderer struct {
 	lut         [16]color.NRGBA
 
 	nativeFrames [monitorBufs]*image.RGBA
-	scaledFrames [monitorBufs]*image.RGBA
 	backIdx      int
+
+	// CRT layers handed to the GPU (see renderCRT) and their scratch state.
+	crtBase       [monitorBufs]*image.RGBA
+	crtAdd        [monitorBufs]*image.RGBA
+	crtBright     *image.RGBA // bright-scanline colours of the current field
+	crtPrevBright *image.RGBA // HiresMode: first field of the pair
+	crtPrevDark   *image.RGBA
+	crtHavePrev   bool
 
 	// HiresMode (interlace) merge state: the C64 sends the two interlaced
 	// fields as consecutive frames. prevField holds the first field of a pair;
@@ -1801,31 +2183,44 @@ func (r *guiVideoRenderer) Render(data []byte) bool {
 	crtOn := r.dev.crtOn
 
 	r.backIdx = (r.backIdx + 1) % monitorBufs
-	var frame *image.RGBA
-	if crtOn {
-		frame = r.renderScaled(palImg)
-	} else {
-		frame = r.renderNative(palImg)
-	}
 
 	// In HiresMode the stream is interlaced: hold the first field of each pair
 	// and only emit once it has been merged (per-pixel averaged) with the
 	// second field.
-	outFrame := frame
+	hires := r.dev.device.HiresMode
+	var mf monitorFrame
 	emit := true
-	if r.dev.device.HiresMode {
-		outFrame, emit = r.mergeHires(frame)
+	if crtOn {
+		r.havePrev = false // don't pair a stale non-CRT field after a toggle
+		bright, dark := r.renderCRT(palImg)
+		if hires {
+			emit = r.mergeHiresCRT(bright, dark)
+		}
+		if emit {
+			base := r.crtBase[r.backIdx]
+			if base == nil {
+				base = image.NewRGBA(bright.Bounds())
+				r.crtBase[r.backIdx] = base
+			}
+			crtBaseLayer(bright, dark, base)
+			mf = monitorFrame{op: paint.NewImageOp(base), img: base, crt: true, addOp: paint.NewImageOp(dark), add: dark}
+			mf.addOp.Filter = paint.FilterNearest
+		}
+	} else {
+		r.crtHavePrev = false
+		outFrame := r.renderNative(palImg)
+		if hires {
+			outFrame, emit = r.mergeHires(outFrame)
+		}
+		mf = monitorFrame{op: paint.NewImageOp(outFrame), img: outFrame}
 	}
 
 	if emit {
-		imgOp := paint.NewImageOp(outFrame)
-		if !crtOn {
-			imgOp.Filter = paint.FilterNearest
-		}
+		mf.op.Filter = paint.FilterNearest
 
 		r.app.monStats.arrived.Add(1)
 		r.app.mu.Lock()
-		q := append(r.dev.frameQueue, monitorFrame{op: imgOp, img: outFrame})
+		q := append(r.dev.frameQueue, mf)
 		if len(q) > 3 {
 			q = q[len(q)-3:]
 		}
@@ -1833,7 +2228,6 @@ func (r *guiVideoRenderer) Render(data []byte) bool {
 		r.app.mu.Unlock()
 		r.app.window.Invalidate()
 	}
-
 	if r.dev.rawFrameCh != nil {
 		rawCopy := make([]byte, len(data))
 		copy(rawCopy, data)
@@ -1878,23 +2272,97 @@ const (
 	glowIntensity = 90 // additive glow strength, out of 256
 )
 
-func (r *guiVideoRenderer) renderScaled(palImg *image.Paletted) *image.RGBA {
-	const scale = videoMonitorScale
-	const w, h = imaging.WIDTH, imaging.HEIGHT
-	frame := r.scaledFrames[r.backIdx]
-	if frame == nil {
-		frame = image.NewRGBA(image.Rect(0, 0, w*scale, h*scale))
-		r.scaledFrames[r.backIdx] = frame
-	}
+// CRT mode is composited by the GPU from two native-resolution layers instead
+// of a 3x upscaled frame built on the CPU. Every C64 pixel row is shown as one
+// dark scanline followed by two bright ones; with D and B being the colours of
+// a pixel on the dark and bright rows, the monitor panel draws
+//
+//  1. the base layer   B - D   (opaque, nearest filter)
+//  2. the static strip          (opaque black on the dark rows only)
+//  3. the additive layer  D     (alpha 0, i.e. purely additive)
+//
+// which leaves D on the dark rows and (B-D)+D = B on the bright ones. Gio
+// blends in linear light, so the subtraction for the base layer is done in
+// linear light as well (crtSubLUT); the result matches the former CPU
+// composition to within one 8-bit step.
+var (
+	crtOnce   sync.Once
+	crtSubLUT *[256][256]byte // [bright][dark] -> sRGB(linear(bright) - linear(dark))
+	crtStrip  paint.ImageOp
+)
 
-	var factors [scale]uint16
+func srgbToLinear(v byte) float64 {
+	s := float64(v) / 255
+	if s <= 0.04045 {
+		return s / 12.92
+	}
+	return math.Pow((s+0.055)/1.055, 2.4)
+}
+
+func linearToSRGB(l float64) byte {
+	s := l * 12.92
+	if l > 0.0031308 {
+		s = 1.055*math.Pow(l, 1/2.4) - 0.055
+	}
+	return clamp8(int(s*255 + 0.5))
+}
+
+func crtInit() {
+	crtOnce.Do(func() {
+		var lin [256]float64
+		for i := range lin {
+			lin[i] = srgbToLinear(byte(i))
+		}
+		crtSubLUT = new([256][256]byte)
+		for b := range 256 {
+			for d := range b { // d >= b stays 0
+				crtSubLUT[b][d] = linearToSRGB(lin[b] - lin[d])
+			}
+		}
+
+		// One texel per scanline, stretched over the panel: opaque black on
+		// the dark row of each C64 pixel row, transparent on the bright rows.
+		strip := image.NewRGBA(image.Rect(0, 0, 1, imaging.HEIGHT*videoMonitorScale))
+		for y := 0; y < imaging.HEIGHT*videoMonitorScale; y += videoMonitorScale {
+			strip.Pix[y*strip.Stride+3] = 255
+		}
+		crtStrip = paint.NewImageOp(strip)
+	})
+}
+
+// crtStripOp returns the shared scanline strip (uploaded to the GPU once).
+func crtStripOp() paint.ImageOp {
+	crtInit()
+	return crtStrip
+}
+
+// crtRowFactors returns the scanline brightness (out of 255) of the dark and
+// the bright rows.
+func crtRowFactors() (dark, bright uint16) {
 	const minBright = 0.45
-	pixelH := float32(scale)
-	for i := range scale {
-		fracY := float32(i) / pixelH
-		bell := float32(math.Sin(float64(fracY) * math.Pi))
-		f := minBright + (1.0-minBright)*bell
-		factors[i] = uint16(f * 255)
+	f := func(row int) uint16 {
+		bell := float32(math.Sin(float64(float32(row)/float32(videoMonitorScale)) * math.Pi))
+		return uint16((minBright + (1.0-minBright)*bell) * 255)
+	}
+	return f(0), f(1)
+}
+
+// renderCRT computes the colours of palImg on the bright and the dark
+// scanlines (scanline attenuation plus phosphor glow), both at native
+// resolution. bright is a scratch image that is overwritten by the next call;
+// dark is a ring buffer with alpha 0, ready to be used as the additive layer.
+func (r *guiVideoRenderer) renderCRT(palImg *image.Paletted) (bright, dark *image.RGBA) {
+	const w, h = imaging.WIDTH, imaging.HEIGHT
+	crtInit()
+
+	if r.crtBright == nil {
+		r.crtBright = image.NewRGBA(image.Rect(0, 0, w, h))
+	}
+	bright = r.crtBright
+	dark = r.crtAdd[r.backIdx]
+	if dark == nil {
+		dark = image.NewRGBA(image.Rect(0, 0, w, h))
+		r.crtAdd[r.backIdx] = dark
 	}
 
 	srcPix := palImg.Pix
@@ -1908,52 +2376,119 @@ func (r *guiVideoRenderer) renderScaled(palImg *image.Paletted) *image.RGBA {
 		r.glowTmp = make([]byte, w*h*3)
 		r.glowBuf = make([]byte, w*h*3)
 	}
+	// Glow contribution and scanline-attenuated colour depend only on the
+	// palette index (16 values), so both are tabulated per frame instead of
+	// being recomputed for every pixel.
 	const span = 255 - glowThresh
+	fDark, fBright := crtRowFactors()
+	var glowLUT [16][3]byte
+	var attDark, attBright [16][3]uint16
+	for i, c := range r.lut {
+		lum := (int(c.R)*54 + int(c.G)*183 + int(c.B)*19) >> 8
+		if lum > glowThresh {
+			wgt := lum - glowThresh // 0..span
+			glowLUT[i] = [3]byte{byte(int(c.R) * wgt / span), byte(int(c.G) * wgt / span), byte(int(c.B) * wgt / span)}
+		}
+		attDark[i] = [3]uint16{uint16(c.R) * fDark / 255, uint16(c.G) * fDark / 255, uint16(c.B) * fDark / 255}
+		attBright[i] = [3]uint16{uint16(c.R) * fBright / 255, uint16(c.G) * fBright / 255, uint16(c.B) * fBright / 255}
+	}
 	for y := range h {
 		srcRow := y * srcStride
 		for x := range w {
-			c := r.lut[srcPix[srcRow+x]&0x0F]
-			lum := (int(c.R)*54 + int(c.G)*183 + int(c.B)*19) >> 8
+			g := &glowLUT[srcPix[srcRow+x]&0x0F]
 			o := (y*w + x) * 3
-			if lum > glowThresh {
-				wgt := lum - glowThresh // 0..span
-				r.glowSrc[o] = byte(int(c.R) * wgt / span)
-				r.glowSrc[o+1] = byte(int(c.G) * wgt / span)
-				r.glowSrc[o+2] = byte(int(c.B) * wgt / span)
-			} else {
-				r.glowSrc[o], r.glowSrc[o+1], r.glowSrc[o+2] = 0, 0, 0
-			}
+			r.glowSrc[o], r.glowSrc[o+1], r.glowSrc[o+2] = g[0], g[1], g[2]
 		}
 	}
 	boxBlurRGB(r.glowSrc, r.glowTmp, r.glowBuf, w, h, glowRadius)
 
-	dstPix := frame.Pix
-	dstStride := frame.Stride
 	for y := range h {
-		srcRow := y * srcStride
-		glowRow := y * w * 3
-		for sy := range scale {
-			dstRow := (y*scale + sy) * dstStride
-			f := factors[sy]
-			for x := range w {
-				c := r.lut[srcPix[srcRow+x]&0x0F]
-				gi := glowRow + x*3
-				rr := clamp8(int(uint16(c.R)*f/255) + int(r.glowBuf[gi])*glowIntensity>>8)
-				g := clamp8(int(uint16(c.G)*f/255) + int(r.glowBuf[gi+1])*glowIntensity>>8)
-				b := clamp8(int(uint16(c.B)*f/255) + int(r.glowBuf[gi+2])*glowIntensity>>8)
+		src := srcPix[y*srcStride : y*srcStride+w]
+		glow := r.glowBuf[y*w*3 : (y+1)*w*3]
+		bRow := bright.Pix[y*bright.Stride : y*bright.Stride+w*4]
+		dRow := dark.Pix[y*dark.Stride : y*dark.Stride+w*4]
+		for x, p := range src {
+			idx := p & 0x0F
+			ab, ad := &attBright[idx], &attDark[idx]
+			g := glow[x*3 : x*3+3 : x*3+3]
+			bp := bRow[x*4 : x*4+4 : x*4+4]
+			dp := dRow[x*4 : x*4+4 : x*4+4]
+			for ch := range 3 {
+				add := int(g[ch]) * glowIntensity >> 8
+				bp[ch] = clamp8(int(ab[ch]) + add)
+				dp[ch] = clamp8(int(ad[ch]) + add)
+			}
+			bp[3] = 255
+			dp[3] = 0 // alpha 0 + colour = additive under premultiplied blending
+		}
+	}
+	return bright, dark
+}
+
+// crtBaseLayer writes the base layer (bright minus dark, in linear light) for
+// the given bright/dark scanline colours into dst.
+func crtBaseLayer(bright, dark, dst *image.RGBA) {
+	bp, dp, out := bright.Pix, dark.Pix, dst.Pix
+	lut := crtSubLUT
+	for i := 0; i+3 < len(out) && i+3 < len(bp) && i+3 < len(dp); i += 4 {
+		out[i] = lut[bp[i]][dp[i]]
+		out[i+1] = lut[bp[i+1]][dp[i+1]]
+		out[i+2] = lut[bp[i+2]][dp[i+2]]
+		out[i+3] = 255
+	}
+}
+
+// mergeHiresCRT is the HiresMode (interlace) merge for CRT mode: the first
+// field of a pair is stored (returns false); the second is averaged with it in
+// place (returns true), which equals averaging the two composited pictures.
+func (r *guiVideoRenderer) mergeHiresCRT(bright, dark *image.RGBA) bool {
+	if r.crtPrevBright == nil {
+		r.crtPrevBright = image.NewRGBA(bright.Bounds())
+		r.crtPrevDark = image.NewRGBA(dark.Bounds())
+	}
+	if !r.crtHavePrev {
+		copy(r.crtPrevBright.Pix, bright.Pix)
+		copy(r.crtPrevDark.Pix, dark.Pix)
+		r.crtHavePrev = true
+		return false
+	}
+	averageRGBA(r.crtPrevBright, bright, bright)
+	averageRGBA(r.crtPrevDark, dark, dark)
+	r.crtHavePrev = false
+	return true
+}
+
+// crtComposite rebuilds the full CRT picture (3x size, scanlines and glow
+// baked in) from the two GPU layers, for screenshots.
+func crtComposite(base, add *image.RGBA) *image.RGBA {
+	const scale = videoMonitorScale
+	b := base.Bounds()
+	w, h := b.Dx(), b.Dy()
+	out := image.NewRGBA(image.Rect(0, 0, w*scale, h*scale))
+	for y := range h {
+		for x := range w {
+			bo := base.PixOffset(b.Min.X+x, b.Min.Y+y)
+			ao := add.PixOffset(b.Min.X+x, b.Min.Y+y)
+			var dark, bright [4]byte
+			for ch := range 3 {
+				dark[ch] = add.Pix[ao+ch]
+				bright[ch] = linearToSRGB(srgbToLinear(base.Pix[bo+ch]) + srgbToLinear(add.Pix[ao+ch]))
+			}
+			dark[3], bright[3] = 255, 255
+			for sy := range scale {
+				px := &bright
+				if sy == 0 {
+					px = &dark
+				}
+				row := out.Pix[(y*scale+sy)*out.Stride+x*scale*4:]
 				for sx := range scale {
-					off := dstRow + (x*scale+sx)*4
-					dstPix[off] = rr
-					dstPix[off+1] = g
-					dstPix[off+2] = b
-					dstPix[off+3] = c.A
+					copy(row[sx*4:sx*4+4], px[:])
 				}
 			}
 		}
 	}
-	return frame
+	return out
 }
-
 func clamp8(v int) byte {
 	if v > 255 {
 		return 255
@@ -1965,6 +2500,17 @@ func clamp8(v int) byte {
 // using tmp as the horizontal-pass scratch and writing the result to dst.
 func boxBlurRGB(src, tmp, dst []byte, w, h, radius int) {
 	div := 2*radius + 1
+	// div is not a compile-time constant, so "sum / div" would be a real
+	// hardware division for every channel of every pixel (the dominant cost of
+	// the CRT path). Tabulate the quotient for every possible window sum.
+	var divArr [255*9 + 1]byte
+	divLUT := divArr[:]
+	if n := 255*div + 1; n > len(divLUT) {
+		divLUT = make([]byte, n)
+	}
+	for i := range 255*div + 1 {
+		divLUT[i] = byte(i / div)
+	}
 	// Horizontal pass: src -> tmp
 	for y := range h {
 		row := y * w * 3
@@ -1983,9 +2529,9 @@ func boxBlurRGB(src, tmp, dst []byte, w, h, radius int) {
 				sb += int(src[o+2])
 			}
 			o := row + x*3
-			tmp[o] = byte(sr / div)
-			tmp[o+1] = byte(sg / div)
-			tmp[o+2] = byte(sb / div)
+			tmp[o] = divLUT[sr]
+			tmp[o+1] = divLUT[sg]
+			tmp[o+2] = divLUT[sb]
 		}
 	}
 	// Vertical pass: tmp -> dst
@@ -2005,9 +2551,9 @@ func boxBlurRGB(src, tmp, dst []byte, w, h, radius int) {
 				sb += int(tmp[o+2])
 			}
 			o := (y*w + x) * 3
-			dst[o] = byte(sr / div)
-			dst[o+1] = byte(sg / div)
-			dst[o+2] = byte(sb / div)
+			dst[o] = divLUT[sr]
+			dst[o+1] = divLUT[sg]
+			dst[o+2] = divLUT[sb]
 		}
 	}
 }
@@ -2081,11 +2627,26 @@ func (a *guiApp) layoutSnapshotButton(gtx layout.Context, dev *deviceUI) layout.
 
 	if dev.snapBtn.Clicked(gtx) && dev.active {
 
+		// Copy the pixels now: the frame buffers are recycled by the video
+		// renderer while the PNG is still being encoded.
+		clone := func(src *image.RGBA) *image.RGBA {
+			if src == nil {
+				return nil
+			}
+			dst := image.NewRGBA(src.Bounds())
+			copy(dst.Pix, src.Pix)
+			return dst
+		}
 		a.mu.RLock()
-		frame := dev.shownFrame.img
+		shown := dev.shownFrame
+		frame := clone(shown.img)
+		crtAdd := clone(shown.add)
 		a.mu.RUnlock()
 		if frame != nil {
 			go func() {
+				if shown.crt && crtAdd != nil {
+					frame = crtComposite(frame, crtAdd)
+				}
 				path := fmt.Sprintf("%sscreenshot_%s.png",
 					config.GetConfig().ScreenshotFolder,
 					time.Now().Format("2006-01-02_15-04-05"))
@@ -2237,11 +2798,18 @@ func (a *guiApp) startCasting(dev *deviceUI) {
 	}
 	targetName := "twitch"
 
+	source := dev.castSource
+	if source == "" {
+		source = streams.SourceUltimate
+	}
+
 	renderer := &streams.StreamRenderer{
 		ScaleFactor: 100,
 		Fps:         50,
 		Url:         url,
 		LogLevel:    config.GetConfig().LogLevel,
+		Source:      source,
+		WindowTitle: dev.castWindowTitle,
 	}
 
 	if err := renderer.Init(); err != nil {

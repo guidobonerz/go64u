@@ -2,8 +2,10 @@ package streams
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -19,14 +21,28 @@ import (
 const outputW = 1280
 const outputH = 720
 
+// Video source for a cast. Empty/"ultimate" streams the C64 video; "screen" and
+// "window" capture the desktop or a specific window via FFmpeg's gdigrab.
+const (
+	SourceUltimate = "ultimate"
+	SourceScreen   = "screen"
+	SourceWindow   = "window"
+)
+
 type StreamRenderer struct {
-	Fps               int
-	ScaleFactor       int
-	Url               string
-	LogLevel          string
-	RecordPath        string
-	RecordMode        string
-	NoOverlay         string
+	Fps         int
+	ScaleFactor int
+	Url         string
+	LogLevel    string
+	RecordPath  string
+	RecordMode  string
+	NoOverlay   string
+	// Source selects what to stream: "" / "ultimate" (default) = C64 video,
+	// "screen" = whole desktop, "window" = the window named by WindowTitle.
+	Source            string
+	WindowTitle       string
+	screenCancel      context.CancelFunc
+	screenDone        chan struct{}
 	cancel            context.CancelFunc
 	pipeline          *OutputPipeline
 	recordPipeline    *OutputPipeline
@@ -49,7 +65,11 @@ type StreamRenderer struct {
 	crtFactorsSrcH    int
 	zeroBuf           []byte
 	paletteLUT        [16]bgraColor
+	paletteLUT32      [16]uint32 // same colours, packed little-endian B,G,R,A
 	paletteLUTReady   bool
+	overlay           *overlayLayer // overlayImg prepared for fast blitting
+	scaleX            []int32       // dst column -> src column for the current scale
+	scaleXSrcW        int
 	reusableImg       *imaging.ReusablePalettedImage
 }
 
@@ -119,10 +139,20 @@ func (d *StreamRenderer) Init() error {
 	d.recordWithOverlay = d.overlayImg != nil && !noOverlayRecord && hasRecord
 	d.overlayEnabled.Store(d.streamWithOverlay || d.recordWithOverlay)
 
+	if d.screenMode() {
+		// Screen/window source: the capture goroutine produces full 1280x720
+		// frames directly, so the C64 overlay/CRT/native compositing path is
+		// bypassed entirely.
+		d.streamWithOverlay = false
+		d.recordWithOverlay = false
+		d.overlayEnabled.Store(false)
+	}
+
 	d.dualPipeline = hasStream && hasRecord && d.streamWithOverlay != d.recordWithOverlay
 
 	anyOverlay := d.streamWithOverlay || d.recordWithOverlay
-	if anyOverlay {
+
+	if anyOverlay || d.screenMode() {
 		bufSize := outputW * outputH * 4
 		d.bgraBuf = make([]byte, bufSize)
 		d.zeroBuf = make([]byte, bufSize)
@@ -143,13 +173,23 @@ func (d *StreamRenderer) Init() error {
 		}
 	}
 
+	if d.screenMode() {
+		if err := d.startScreenCapture(); err != nil {
+			return fmt.Errorf("failed to start screen capture: %w", err)
+		}
+	}
+
 	fmt.Println("Stream initialization complete")
 	fmt.Println("Ready to receive frames...")
 	return nil
 }
 
+func (d *StreamRenderer) screenMode() bool {
+	return d.Source == SourceScreen || d.Source == SourceWindow
+}
+
 func (d *StreamRenderer) srcDims(withOverlay bool) (int, int) {
-	if withOverlay {
+	if d.screenMode() || withOverlay {
 		return outputW, outputH
 	}
 
@@ -165,18 +205,16 @@ func (d *StreamRenderer) initSinglePipeline(hasStream, hasRecord bool) error {
 		fmt.Printf("Streaming to: %s\n", d.Url)
 		fmt.Printf("Recording to: %s (mode: %s)\n", d.RecordPath, d.RecordMode)
 
-		d.pipeline, err = NewOutputPipeline(d.Url, "flv", d.config, "", srcW, srcH)
+		// Stream and recording show the same picture: encode once and mux the
+		// packets into both containers instead of running two encoders.
+		d.pipeline, err = NewMultiOutputPipeline([]OutputTarget{
+			{URL: d.Url, Format: "flv"},
+			{URL: d.RecordPath, Format: "mp4", Mode: d.RecordMode},
+		}, d.config, srcW, srcH)
 		if err != nil {
-			return fmt.Errorf("failed to create stream pipeline: %w", err)
+			return fmt.Errorf("failed to create stream/record pipeline: %w", err)
 		}
-		fmt.Println("Stream pipeline initialized")
-
-		d.recordPipeline, err = NewOutputPipeline(d.RecordPath, "mp4", d.config, d.RecordMode, srcW, srcH)
-		if err != nil {
-			d.pipeline.Close()
-			return fmt.Errorf("failed to create record pipeline: %w", err)
-		}
-		fmt.Println("Record pipeline initialized")
+		fmt.Println("Shared stream + record pipeline initialized")
 	} else if hasRecord {
 		fmt.Printf("Recording to: %s (mode: %s)\n", d.RecordPath, d.RecordMode)
 
@@ -236,6 +274,11 @@ func (d *StreamRenderer) RenderAt(data []byte, captureTime time.Time) bool {
 		fmt.Println("Context cancelled, stopping render")
 		return false
 	default:
+		if d.screenMode() {
+			// Video is produced by the screen-capture goroutine; ignore the
+			// incoming C64 frames. Audio still flows via WriteAudio.
+			return true
+		}
 		d.frameCount++
 
 		if d.frameCount%90 == 1 {
@@ -312,6 +355,7 @@ func (d *StreamRenderer) composeFrameInto(buf []byte, gameImg image.Image, withO
 			}
 			r, g, b, a := c.RGBA()
 			d.paletteLUT[i] = bgraColor{byte(b >> 8), byte(g >> 8), byte(r >> 8), byte(a >> 8)}
+			d.paletteLUT32[i] = uint32(b>>8) | uint32(g>>8)<<8 | uint32(r>>8)<<16 | uint32(a>>8)<<24
 		}
 		d.paletteLUTReady = true
 	}
@@ -346,25 +390,40 @@ func (d *StreamRenderer) composeFrameInto(buf []byte, gameImg image.Image, withO
 		dstH = outputH - dstY
 	}
 
-	if pal, ok := gameImg.(*image.Paletted); ok {
-		lut := &d.paletteLUT
+	if pal, ok := gameImg.(*image.Paletted); ok && dstW > 0 && dstH > 0 {
+		// Nearest-neighbour upscale. The column mapping is the same for every
+		// row, so it is computed once (no per-pixel division), and when several
+		// output rows map to the same source row only the first is rendered;
+		// the rest are plain row copies.
+		if len(d.scaleX) != dstW || d.scaleXSrcW != srcW {
+			d.scaleX = make([]int32, dstW)
+			for x := range dstW {
+				d.scaleX[x] = int32(x * srcW / dstW)
+			}
+			d.scaleXSrcW = srcW
+		}
+		xmap := d.scaleX
+		lut := &d.paletteLUT32
 		stride := pal.Stride
 		pix := pal.Pix
 		minX := bounds.Min.X
 		minY := bounds.Min.Y
+		rowBytes := dstW * 4
+		prevSrcY := -1
 
 		for y := range dstH {
 			srcY := y * srcH / dstH
-			rowOff := (dstY + y) * outputW * 4
-			srcRow := (minY + srcY) * stride
-			for x := range dstW {
-				srcX := x * srcW / dstW
-				c := lut[pix[srcRow+minX+srcX]]
-				off := rowOff + (dstX+x)*4
-				buf[off+0] = c.b
-				buf[off+1] = c.g
-				buf[off+2] = c.r
-				buf[off+3] = c.a
+			start := ((dstY+y)*outputW + dstX) * 4
+			row := buf[start : start+rowBytes]
+			if srcY == prevSrcY {
+				prev := start - outputW*4
+				copy(row, buf[prev:prev+rowBytes])
+				continue
+			}
+			prevSrcY = srcY
+			src := pix[(minY+srcY)*stride+minX:]
+			for x, sx := range xmap {
+				binary.LittleEndian.PutUint32(row[x*4:], lut[src[sx]&0x0F])
 			}
 		}
 	} else {
@@ -388,7 +447,13 @@ func (d *StreamRenderer) composeFrameInto(buf []byte, gameImg image.Image, withO
 	}
 
 	if withOverlay && d.overlayImg != nil {
-		blitToBGRA(buf, d.overlayImg, 0, 0, outputW, outputH, outputW)
+		// Active cameras go under the overlay PNG so the overlay can frame them
+		// (the PNG is expected to have a transparent window at each camera rect).
+		blitActiveCameras(buf, outputW, outputH)
+		if d.overlay == nil {
+			d.overlay = newOverlayLayer(d.overlayImg, outputW, outputH)
+		}
+		d.overlay.blit(buf, outputW)
 	}
 }
 
@@ -437,70 +502,98 @@ func (d *StreamRenderer) composeNative(buf []byte, gameImg image.Image) {
 	}
 }
 
-func blitToBGRA(buf []byte, img image.Image, dstX, dstY, dstW, dstH, stride int) {
-	bounds := img.Bounds()
-	maxX := bounds.Dx()
-	maxY := bounds.Dy()
-	if maxX > dstW-dstX {
-		maxX = dstW - dstX
-	}
-	if maxY > dstH-dstY {
-		maxY = dstH - dstY
-	}
+// overlayLayer is the overlay image prepared once for per-frame blitting:
+// straight-alpha BGRA pixels plus, per row, the runs of non-transparent pixels.
+// Fully transparent runs are skipped and fully opaque runs are copied with a
+// single memmove; only semi-transparent pixels are blended individually.
+type overlayLayer struct {
+	pix  []byte // w*h*4, B,G,R,A (alpha not premultiplied)
+	w, h int
+	rows [][]overlaySpan
+}
 
-	if nrgba, ok := img.(*image.NRGBA); ok {
-		for y := range maxY {
-			srcOff := (bounds.Min.Y+y-nrgba.Rect.Min.Y)*nrgba.Stride + (bounds.Min.X-nrgba.Rect.Min.X)*4
-			dstOff := ((dstY+y)*stride + dstX) * 4
-			for x := range maxX {
-				si := srcOff + x*4
-				a := uint16(nrgba.Pix[si+3])
-				if a == 0 {
-					continue
-				}
-				di := dstOff + x*4
-				if a == 255 {
-					buf[di+0] = nrgba.Pix[si+2]
-					buf[di+1] = nrgba.Pix[si+1]
-					buf[di+2] = nrgba.Pix[si+0]
-					buf[di+3] = 255
-				} else {
-					invA := 255 - a
-					buf[di+0] = byte((a*uint16(nrgba.Pix[si+2]) + invA*uint16(buf[di+0])) / 255)
-					buf[di+1] = byte((a*uint16(nrgba.Pix[si+1]) + invA*uint16(buf[di+1])) / 255)
-					buf[di+2] = byte((a*uint16(nrgba.Pix[si+0]) + invA*uint16(buf[di+2])) / 255)
-					buf[di+3] = 255
-				}
+type overlaySpan struct {
+	x0, x1 int32 // [x0,x1)
+	opaque bool
+}
+
+// newOverlayLayer converts img (any image type) clipped to maxW x maxH. The
+// slow generic pixel access happens here once instead of on every frame.
+func newOverlayLayer(img image.Image, maxW, maxH int) *overlayLayer {
+	bounds := img.Bounds()
+	w := min(bounds.Dx(), maxW)
+	h := min(bounds.Dy(), maxH)
+	o := &overlayLayer{pix: make([]byte, w*h*4), w: w, h: h, rows: make([][]overlaySpan, h)}
+
+	nrgba, isNRGBA := img.(*image.NRGBA)
+	for y := range h {
+		row := o.pix[y*w*4 : (y+1)*w*4]
+		if isNRGBA {
+			src := nrgba.Pix[nrgba.PixOffset(bounds.Min.X, bounds.Min.Y+y):]
+			for x := range w {
+				row[x*4+0] = src[x*4+2]
+				row[x*4+1] = src[x*4+1]
+				row[x*4+2] = src[x*4+0]
+				row[x*4+3] = src[x*4+3]
+			}
+		} else {
+			for x := range w {
+				c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
+				row[x*4+0] = c.B
+				row[x*4+1] = c.G
+				row[x*4+2] = c.R
+				row[x*4+3] = c.A
 			}
 		}
-		return
-	}
 
-	for y := range maxY {
-		for x := range maxX {
-			r, g, b, a := img.At(bounds.Min.X+x, bounds.Min.Y+y).RGBA()
-			if a == 0 {
+		// kind: 0 transparent, 1 semi-transparent, 2 opaque
+		kind := func(x int) byte {
+			switch row[x*4+3] {
+			case 0:
+				return 0
+			case 255:
+				return 2
+			}
+			return 1
+		}
+		for x := 0; x < w; {
+			k := kind(x)
+			x0 := x
+			for x < w && kind(x) == k {
+				x++
+			}
+			if k != 0 {
+				o.rows[y] = append(o.rows[y], overlaySpan{int32(x0), int32(x), k == 2})
+			}
+		}
+	}
+	return o
+}
+
+// blit alpha-composites the layer onto a packed BGRA buffer of stride pixels
+// per row, top-left aligned.
+func (o *overlayLayer) blit(buf []byte, stride int) {
+	for y, spans := range o.rows {
+		srcRow := o.pix[y*o.w*4 : (y+1)*o.w*4]
+		dstRow := buf[y*stride*4:]
+		for _, s := range spans {
+			src := srcRow[s.x0*4 : s.x1*4]
+			dst := dstRow[s.x0*4 : s.x1*4]
+			if s.opaque {
+				copy(dst, src)
 				continue
 			}
-			off := ((dstY+y)*stride + (dstX + x)) * 4
-			a8 := byte(a >> 8)
-			if a8 == 255 {
-				buf[off+0] = byte(b >> 8)
-				buf[off+1] = byte(g >> 8)
-				buf[off+2] = byte(r >> 8)
-				buf[off+3] = 255
-			} else {
-				sa := uint16(a8)
-				invA := 255 - sa
-				buf[off+0] = byte((sa*uint16(b>>8) + invA*uint16(buf[off+0])) / 255)
-				buf[off+1] = byte((sa*uint16(g>>8) + invA*uint16(buf[off+1])) / 255)
-				buf[off+2] = byte((sa*uint16(r>>8) + invA*uint16(buf[off+2])) / 255)
-				buf[off+3] = 255
+			for i := 0; i+3 < len(src); i += 4 {
+				a := uint16(src[i+3])
+				invA := 255 - a
+				dst[i+0] = byte((a*uint16(src[i+0]) + invA*uint16(dst[i+0])) / 255)
+				dst[i+1] = byte((a*uint16(src[i+1]) + invA*uint16(dst[i+1])) / 255)
+				dst[i+2] = byte((a*uint16(src[i+2]) + invA*uint16(dst[i+2])) / 255)
+				dst[i+3] = 255
 			}
 		}
 	}
 }
-
 func (d *StreamRenderer) WriteAudio(data []byte) {
 	if d.pipeline != nil {
 		if err := d.pipeline.EncodeAudio(data); err != nil {
@@ -524,6 +617,8 @@ func (d *StreamRenderer) Shutdown() {
 	if d.sigChan != nil {
 		signal.Stop(d.sigChan)
 	}
+
+	d.stopScreenCapture()
 
 	if d.cancel != nil {
 		d.cancel()
