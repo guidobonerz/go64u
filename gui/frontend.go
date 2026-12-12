@@ -65,6 +65,8 @@ type guiApp struct {
 	keyboardBtn     widget.Clickable
 	expandBtn       widget.Clickable
 	expanded        bool // when true, show only the selected device's monitor full-size
+	sidebarBtn      widget.Clickable
+	sidebarFolded   bool // when true, the device-card sidebar collapses to a narrow strip
 	lastWindowW     unit.Dp
 	lastWindowH     unit.Dp
 	keyFocusTag     struct{}
@@ -328,6 +330,8 @@ var (
 	iconKeyboard, _      = widget.NewIcon(icons.HardwareKeyboard)
 	iconExpand, _        = widget.NewIcon(icons.NavigationFullscreen)
 	iconExpandExit, _    = widget.NewIcon(icons.NavigationFullscreenExit)
+	iconSidebarFold, _   = widget.NewIcon(icons.NavigationChevronLeft)
+	iconSidebarUnfold, _ = widget.NewIcon(icons.NavigationChevronRight)
 	colorRecording       = color.NRGBA{R: 255, G: 40, B: 40, A: 255}
 	colorCasting         = color.NRGBA{R: 255, G: 215, B: 0, A: 255}
 )
@@ -474,7 +478,7 @@ func newApp() *guiApp {
 	kbVisible := config.GetConfig().VirtualKeyboardActive
 	// A single device starts expanded (one monitor panel); multiple devices start
 	// in the grid. Either way the initial panel count equals the device count.
-	maxW, maxH := computeTargetSize(kb, len(devices), len(devices), kbVisible)
+	maxW, maxH := computeTargetSize(kb, len(devices), len(devices), kbVisible, false)
 
 	w := new(app.Window)
 	opts := []app.Option{
@@ -688,15 +692,22 @@ func (a *guiApp) run() {
 	}
 }
 
+// Width of the device-card sidebar, unfolded and folded (fold button only).
+const (
+	sidebarWidth       = unit.Dp(280)
+	sidebarFoldedWidth = unit.Dp(24)
+)
+
 // computeTargetSize computes the window size. deviceCount controls whether the
 // left device-card column is reserved (hidden for a single device); monitorPanels
 // is the number of panels actually shown in the monitor grid, which is 1 in
 // expansion mode and therefore drives the grid (and window) height.
-func computeTargetSize(kb *VirtualKeyboard, deviceCount, monitorPanels int, keyboardVisible bool) (w, h unit.Dp) {
+// sidebarFolded shrinks that column to the fold-button strip.
+func computeTargetSize(kb *VirtualKeyboard, deviceCount, monitorPanels int, keyboardVisible, sidebarFolded bool) (w, h unit.Dp) {
 	const (
 		insetH      = unit.Dp(20)
 		insetW      = unit.Dp(20)
-		cardsW      = unit.Dp(280)
+		cardsW      = sidebarWidth
 		columnGapW  = unit.Dp(10)
 		toolbarH    = unit.Dp(80)
 		topSpacerH  = unit.Dp(10)
@@ -712,6 +723,9 @@ func computeTargetSize(kb *VirtualKeyboard, deviceCount, monitorPanels int, keyb
 	// With a single configured device the left device-card column is hidden, so
 	// it must not be reserved in the window width either.
 	leftW := cardsW + columnGapW
+	if sidebarFolded {
+		leftW = sidebarFoldedWidth + columnGapW
+	}
 	if deviceCount <= 1 {
 		leftW = 0
 	}
@@ -751,7 +765,7 @@ func (a *guiApp) syncWindowSize() {
 	deviceCount := len(a.devices)
 	monitorPanels := len(a.monitorPanelsLocked())
 	a.mu.RUnlock()
-	w, h := computeTargetSize(a.keyboard, deviceCount, monitorPanels, a.keyboardVisible)
+	w, h := computeTargetSize(a.keyboard, deviceCount, monitorPanels, a.keyboardVisible, a.sidebarFolded)
 	if w == a.lastWindowW && h == a.lastWindowH {
 		return
 	}
@@ -837,10 +851,22 @@ func (a *guiApp) layoutRoot(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Spacing: layout.SpaceEnd}.Layout(gtx,
 
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						cardW := gtx.Dp(unit.Dp(280))
+						if a.sidebarFolded {
+							cardW := gtx.Dp(sidebarFoldedWidth)
+							gtx.Constraints.Max.X = cardW
+							gtx.Constraints.Min.X = cardW
+							return a.layoutSidebarFoldButton(gtx)
+						}
+						cardW := gtx.Dp(sidebarWidth)
 						gtx.Constraints.Max.X = cardW
 						gtx.Constraints.Min.X = cardW
-						children := make([]layout.FlexChild, 0, len(a.devices)*2)
+						children := make([]layout.FlexChild, 0, len(a.devices)*2+3)
+						children = append(children,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.E.Layout(gtx, a.layoutSidebarFoldButton)
+							}),
+							layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+						)
 						for i := range a.devices {
 							idx := i
 							children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -882,6 +908,24 @@ func (a *guiApp) layoutRoot(gtx layout.Context) layout.Dimensions {
 	})
 }
 
+// layoutSidebarFoldButton draws the chevron that folds / unfolds the sidebar.
+func (a *guiApp) layoutSidebarFoldButton(gtx layout.Context) layout.Dimensions {
+	size := gtx.Dp(sidebarFoldedWidth)
+	gtx.Constraints = layout.Exact(image.Pt(size, size))
+	icon := iconSidebarFold
+	if a.sidebarFolded {
+		icon = iconSidebarUnfold
+	}
+	col := colorInactive
+	if a.sidebarBtn.Hovered() {
+		col = colorHoverWhite
+	}
+	return a.sidebarBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		icon.Layout(gtx, col)
+		return layout.Dimensions{Size: image.Pt(size, size)}
+	})
+}
+
 func (a *guiApp) layoutFooter(gtx layout.Context) layout.Dimensions {
 	return layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6), Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		text := a.hint
@@ -919,11 +963,24 @@ func (a *guiApp) layoutTopToolbar(gtx layout.Context) layout.Dimensions {
 	recClicked := dev.recBtn.Clicked(gtx)
 	castClicked := dev.castBtn.Clicked(gtx)
 
+	// Any toolbar click changes state that this frame has partly laid out
+	// already (window size, icons drawn before the handler ran), so request a
+	// fresh frame to relayout with the new state.
+	if toggleClicked || pauseClicked || resetClicked || poweroffClicked || audioClicked ||
+		videoClicked || crtClicked || overlayClicked || recClicked || castClicked {
+		a.window.Invalidate()
+	}
+
 	if a.keyboardBtn.Clicked(gtx) {
 		a.keyboardVisible = !a.keyboardVisible
+		a.window.Invalidate()
 	}
 	if a.expandBtn.Clicked(gtx) {
 		a.expanded = !a.expanded
+		a.window.Invalidate()
+	}
+	if a.sidebarBtn.Clicked(gtx) {
+		a.sidebarFolded = !a.sidebarFolded
 		a.window.Invalidate()
 	}
 
@@ -949,6 +1006,8 @@ func (a *guiApp) layoutTopToolbar(gtx layout.Context) layout.Dimensions {
 		a.hint = "Toggle overlay image on cast / recording"
 	case dev.crtBtn.Hovered():
 		a.hint = "Toggle CRT effect on cast / recording"
+	case a.sidebarBtn.Hovered():
+		a.hint = "Fold / unfold the sidebar"
 	case a.expandBtn.Hovered():
 		a.hint = "Expand the selected monitor to full size"
 	case dev.resetBtn.Hovered():
@@ -1398,6 +1457,7 @@ func (a *guiApp) layoutCameraMenu(gtx layout.Context) layout.Dimensions {
 	}
 	if a.cameraMenuBtn.Clicked(gtx) {
 		a.cameraMenuOpen = !a.cameraMenuOpen
+		a.window.Invalidate()
 	}
 	dims := a.layoutIconButton(gtx, &a.cameraMenuBtn, a.cameraMenuOpen, true, iconCameraMenu, iconCameraMenu)
 
@@ -1509,6 +1569,7 @@ func (dev *deviceUI) sourceMatches(it sourceItem) bool {
 func (a *guiApp) layoutSourceMenu(gtx layout.Context, dev *deviceUI) layout.Dimensions {
 	if dev.sourceMenuBtn.Clicked(gtx) {
 		dev.sourceMenuOpen = !dev.sourceMenuOpen
+		a.window.Invalidate()
 		if dev.sourceMenuOpen {
 			// Enumerate windows OFF the UI thread: GetWindowText sends a
 			// synchronous WM_GETTEXT to same-process windows, which re-enters the
