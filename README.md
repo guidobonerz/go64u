@@ -8,6 +8,19 @@ Ultimate64 Remote CLI
 go64u [command] [flags]
 ```
 
+## Contents
+
+- [How to start](#how-to-start)
+- [GUI Frontend (Gio UI)](#gui-frontend-gio-ui)
+- [Screenshots](#screenshots)
+- [Installation](#installation)
+- [Global Flags](#global-flags)
+- Commands: [Machine](#machine-commands) · [Runner](#runner-commands) · [File](#file-commands) · [Drive](#drive-commands) · [Stream](#stream-commands) · [VIC](#vic-commands) · [Platform](#platform-commands)
+- [Terminal Mode (REPL)](#terminal-mode-repl)
+- [Todo](#todo)
+
+---
+
 ## How to start
 
 ### Option 1 - UI Mode
@@ -27,6 +40,194 @@ go64u --terminal
 ```
 go64u <command>
 ```
+
+---
+
+## GUI Frontend (Gio UI)
+
+The graphical interface is launched without the `--terminal` flag and uses the **Gio UI** framework (`gioui.org`). The window has a resolution of 800x680 pixels with a dark Material Design theme.
+
+### Layout
+
+The layout consists of three areas:
+
+1. **Toolbar** (top) – Control buttons for the selected device
+2. **Main area** – Device cards (left) + Video monitor grid (right)
+3. **Footer** (bottom) – Status line with hover hints
+
+### Toolbar Functions
+
+| Button | Function |
+|--------|----------|
+| Play/Stop | Start/Stop all streams for the selected device |
+| Pause | Pause the U64 (DMA line low) |
+| Audio | Enable/Disable audio monitoring with playback |
+| Video | Enable/Disable video monitoring |
+| Snapshot | Save a screenshot as PNG to the configured folder |
+| Record | Start/Stop MP4 recording (video + audio) |
+| Cast | Start/Stop streaming to a platform (e.g. Twitch) |
+| Overlay | Enable/Disable the stream overlay |
+| CRT | Enable/Disable the CRT scanline effect |
+| Expand | Expand the selected monitor to full size (toggle) |
+| Reset | Send a reset to the U64 |
+| Power Off | Shut down the U64 |
+
+### Device Cards
+
+Each configured device is displayed as a card with rounded corners. The card shows:
+
+- Device name and description
+- Online status indicator (green = online, red = offline, gray = unchecked)
+
+The online check runs automatically every 5 seconds in the background. When a device transitions to online and has `IfOnlineAutostart` set, its streams start automatically.
+
+When only **one device** is configured, the device-card column is hidden and that device's monitor is shown expanded by default.
+
+### Video Monitor
+
+- Displays active video feeds in a grid layout
+- Supports multiple simultaneous device streams
+- Devices that are offline or have stopped streams show a test card with the device name
+- Native resolution: 384x272 pixels (Ultimate64)
+- Scaling with rounded corners
+- Optional CRT scanline effect with phosphor bloom (per-device, default from the `CrtMode` flag)
+- Optional Hires (interlace) mode: merges each even/odd field pair by per-pixel color averaging (per-device `HiresMode` flag)
+
+### Audio Analyzer
+
+A per-device audio analyzer is shown below each monitor. **Click it to toggle** between the two views:
+
+- **Waveform** (default) – real-time oscilloscope-style trace
+- **Spectrum** – green frequency bars with falling yellow peak-hold markers, log-spaced frequency bands and a logarithmic (dB) amplitude scale
+
+The number of panes follows the device's enabled SID sockets (queried from the device's *SID Sockets Configuration*): two panes (stereo L/R) for a dual-SID board, one pane (mono) otherwise. Each pane is capped at 150 px wide. The initial view is set per device via the `SoundAnalyzer` flag (`wave` or `spectrum`).
+
+### Drag & Drop (Windows)
+
+On Windows, files can be dragged and dropped onto a device monitor. The file is routed to the device whose monitor pane it was dropped on (or the selected device if dropped outside any pane):
+
+- **PRG** files are loaded and run.
+- **Disk images** (`d64`/`g64`/`d71`/`g71`/`d81`) are mounted on drive A, the machine is reset, and the first program is auto-loaded (`LOAD"*",8,1` + `RUN`).
+
+### Recording & Streaming
+
+- **Recording**: Saves as MP4 to the configured `RecordingFolder`
+- **Casting**: Streams live to configured platforms (e.g. Twitch) via the `StreamingTargets` configuration
+- Both use the `StreamRenderer` for video encoding, audio mixing, and optional overlay + USB camera compositing
+
+### USB Cameras (Overlay)
+
+One or more USB webcams can be configured under the `Cameras` map. Each entry is
+captured via FFmpeg (`dshow` on Windows / `v4l2` on Linux), scaled to the
+configured size, and composited into the stream at the given position. Cameras
+are drawn **under** the overlay PNG, so the overlay should have a transparent
+window at each camera rectangle to frame it.
+
+- Activate cameras at runtime from the **camera dropdown** in the toolbar
+  (a checkbox per configured camera). A live preview of each active camera is
+  shown at the bottom of the device sidebar, under the device cards.
+- Only **active** cameras are composited, and only while the overlay is rendered
+  (the full-size output path).
+- `DeviceID` must match the device name exactly. On Windows list cameras with:
+  `ffmpeg -list_devices true -f dshow -i dummy`
+- `CaptureWidth`, `CaptureHeight`, `Framerate` and `InputFormat` are optional.
+  Leave them unset to let the device pick its default; set them to a combination
+  the camera actually supports if the default fails to deliver frames. Some
+  cameras expose no raw pin and need `InputFormat: mjpeg` together with a listed
+  resolution (e.g. `1280x720@30`).
+
+### Audio System
+
+- Framework: `ebitengine/oto/v3`
+- 48 kHz sample rate, stereo, 16-bit signed LE
+- Real-time playback and monitoring
+
+---
+
+## Screenshots
+
+### Stream Player - Monitor
+#### Single Stream
+![Stream Player Monitor](https://github.com/guidobonerz/go64u/blob/main/doc/gui_streamplayer.png)
+#### Multiple Stream
+![Stream Player Monitor](https://github.com/guidobonerz/go64u/blob/main/doc/four_monitors.png)
+#### Virtual keyboard
+![Stream Player Monitor](https://github.com/guidobonerz/go64u/blob/main/doc/expanded_monitor.png)
+
+### Folder structure with icons
+![Styled Directory](https://github.com/guidobonerz/go64u/blob/main/doc/list.png)
+
+### Audio Stream Player - Terminal
+![Audio Stream Player](https://github.com/guidobonerz/go64u/blob/main/doc/streamplayer.png)
+
+---
+
+## Installation
+
+The app tries to find the config file first in the app folder. If this is the wrong location,
+create an environment variable **GO64U_CONFIG_PATH** where the **.go64u.yaml** file is located.
+
+The structure of the file is currently as follows:
+
+```yaml
+LogLevel: ffmpeg_loglevel
+Devices:
+  DEVICE_NAME1:
+    Description: "Device Nme"
+    IsDefault: true
+    IfOnlineAutostart: true
+    CrtMode: true            # start with the CRT effect enabled
+    HiresMode: false         # merge interlaced field pairs (per-pixel average)
+    SoundAnalyzer: spectrum  # initial audio analyzer: "wave" (default) or "spectrum"
+    IpAddress: <ip of device>
+    VideoPort: 11000
+    AudioPort: 11001
+    DebugPort: 11002
+  DEVICE_NAME2:
+    Description: "Device name"
+    IfOnlineAutostart: false
+    IpAddress: <ip of device>
+    VideoPort: 21000
+    AudioPort: 21001
+    DebugPort: 21002
+StreamingTargets:
+  twitch: rtmp://live.twitch.tv/app/<stream_key>
+  OTHER: rtmp://
+ResourceUrl: http://hackerswithstyle.se/leet/search
+DatabaseClient: Assembly64  
+DumpFolder: <path to dump folder>
+ScreenshotFolder: <path to screenshot folder>
+RecordingFolder: <path to recording folder>
+Overlay:
+  ImagePath: <path to 1920x1080 overlay PNG with transparent stream area>
+  X: 160
+  Y: 100
+  WIDTH: 1536
+  HEIGHT: 1088
+Cameras:
+  webcam:                       # map key = label shown in the camera dropdown
+    DeviceID: "HD WebCam"       # exact dshow (Windows) / v4l2 (Linux) device name
+    X: 980                      # position in the 1280x720 output frame
+    Y: 60
+    WIDTH: 280
+    HEIGHT: 210
+    # Optional native capture parameters (leave unset for the device default):
+    CaptureWidth: 1280
+    CaptureHeight: 720
+    Framerate: 30
+    InputFormat: mjpeg          # dshow vcodec, e.g. "mjpeg" for cameras without a raw pin
+  moderator:                    # add as many cameras as you like
+    DeviceID: "Insta360 Link"
+    X: 980
+    Y: 290
+    WIDTH: 280
+    HEIGHT: 210
+    InputFormat: mjpeg
+```
+
+> **Note:** If you have more than one Ultimate64 board, you have to choose different ports for each board.
+
+> **Note:** Since version 0.6+, a separate installation of ffmpeg is no longer needed
 
 ---
 
@@ -231,194 +432,6 @@ List filtered results.
 
 #### `quit`
 Leave the database sub-REPL.
-
----
-
-## GUI Frontend (Gio UI)
-
-The graphical interface is launched without the `--terminal` flag and uses the **Gio UI** framework (`gioui.org`). The window has a resolution of 800x680 pixels with a dark Material Design theme.
-
-### Layout
-
-The layout consists of three areas:
-
-1. **Toolbar** (top) – Control buttons for the selected device
-2. **Main area** – Device cards (left) + Video monitor grid (right)
-3. **Footer** (bottom) – Status line with hover hints
-
-### Toolbar Functions
-
-| Button | Function |
-|--------|----------|
-| Play/Stop | Start/Stop all streams for the selected device |
-| Pause | Pause the U64 (DMA line low) |
-| Audio | Enable/Disable audio monitoring with playback |
-| Video | Enable/Disable video monitoring |
-| Snapshot | Save a screenshot as PNG to the configured folder |
-| Record | Start/Stop MP4 recording (video + audio) |
-| Cast | Start/Stop streaming to a platform (e.g. Twitch) |
-| Overlay | Enable/Disable the stream overlay |
-| CRT | Enable/Disable the CRT scanline effect |
-| Expand | Expand the selected monitor to full size (toggle) |
-| Reset | Send a reset to the U64 |
-| Power Off | Shut down the U64 |
-
-### Device Cards
-
-Each configured device is displayed as a card with rounded corners. The card shows:
-
-- Device name and description
-- Online status indicator (green = online, red = offline, gray = unchecked)
-
-The online check runs automatically every 5 seconds in the background. When a device transitions to online and has `IfOnlineAutostart` set, its streams start automatically.
-
-When only **one device** is configured, the device-card column is hidden and that device's monitor is shown expanded by default.
-
-### Video Monitor
-
-- Displays active video feeds in a grid layout
-- Supports multiple simultaneous device streams
-- Devices that are offline or have stopped streams show a test card with the device name
-- Native resolution: 384x272 pixels (Ultimate64)
-- Scaling with rounded corners
-- Optional CRT scanline effect with phosphor bloom (per-device, default from the `CrtMode` flag)
-- Optional Hires (interlace) mode: merges each even/odd field pair by per-pixel color averaging (per-device `HiresMode` flag)
-
-### Audio Analyzer
-
-A per-device audio analyzer is shown below each monitor. **Click it to toggle** between the two views:
-
-- **Waveform** (default) – real-time oscilloscope-style trace
-- **Spectrum** – green frequency bars with falling yellow peak-hold markers, log-spaced frequency bands and a logarithmic (dB) amplitude scale
-
-The number of panes follows the device's enabled SID sockets (queried from the device's *SID Sockets Configuration*): two panes (stereo L/R) for a dual-SID board, one pane (mono) otherwise. Each pane is capped at 150 px wide. The initial view is set per device via the `SoundAnalyzer` flag (`wave` or `spectrum`).
-
-### Drag & Drop (Windows)
-
-On Windows, files can be dragged and dropped onto a device monitor. The file is routed to the device whose monitor pane it was dropped on (or the selected device if dropped outside any pane):
-
-- **PRG** files are loaded and run.
-- **Disk images** (`d64`/`g64`/`d71`/`g71`/`d81`) are mounted on drive A, the machine is reset, and the first program is auto-loaded (`LOAD"*",8,1` + `RUN`).
-
-### Recording & Streaming
-
-- **Recording**: Saves as MP4 to the configured `RecordingFolder`
-- **Casting**: Streams live to configured platforms (e.g. Twitch) via the `StreamingTargets` configuration
-- Both use the `StreamRenderer` for video encoding, audio mixing, and optional overlay + USB camera compositing
-
-### USB Cameras (Overlay)
-
-One or more USB webcams can be configured under the `Cameras` map. Each entry is
-captured via FFmpeg (`dshow` on Windows / `v4l2` on Linux), scaled to the
-configured size, and composited into the stream at the given position. Cameras
-are drawn **under** the overlay PNG, so the overlay should have a transparent
-window at each camera rectangle to frame it.
-
-- Activate cameras at runtime from the **camera dropdown** in the toolbar
-  (a checkbox per configured camera). A live preview of each active camera is
-  shown at the bottom of the device sidebar, under the device cards.
-- Only **active** cameras are composited, and only while the overlay is rendered
-  (the full-size output path).
-- `DeviceID` must match the device name exactly. On Windows list cameras with:
-  `ffmpeg -list_devices true -f dshow -i dummy`
-- `CaptureWidth`, `CaptureHeight`, `Framerate` and `InputFormat` are optional.
-  Leave them unset to let the device pick its default; set them to a combination
-  the camera actually supports if the default fails to deliver frames. Some
-  cameras expose no raw pin and need `InputFormat: mjpeg` together with a listed
-  resolution (e.g. `1280x720@30`).
-
-### Audio System
-
-- Framework: `ebitengine/oto/v3`
-- 48 kHz sample rate, stereo, 16-bit signed LE
-- Real-time playback and monitoring
-
----
-
-## Screenshots
-
-### Folder structure with icons
-![Styled Directory](https://github.com/guidobonerz/go64u/blob/main/doc/list.png)
-
-### Audio Stream Player - Terminal
-![Audio Stream Player](https://github.com/guidobonerz/go64u/blob/main/doc/streamplayer.png)
-
-### Stream Player - Monitor
-#### Single Stream
-![Stream Player Monitor](https://github.com/guidobonerz/go64u/blob/main/doc/gui_streamplayer.png)
-#### Multiple Stream
-![Stream Player Monitor](https://github.com/guidobonerz/go64u/blob/main/doc/four_monitors.png)
-#### Virtual keyboard
-![Stream Player Monitor](https://github.com/guidobonerz/go64u/blob/main/doc/expanded_monitor.png)
-
----
-
-## Installation
-
-The app tries to find the config file first in the app folder. If this is the wrong location,
-create an environment variable **GO64U_CONFIG_PATH** where the **.go64u.yaml** file is located.
-
-The structure of the file is currently as follows:
-
-```yaml
-LogLevel: ffmpeg_loglevel
-Devices:
-  DEVICE_NAME1:
-    Description: "Device Nme"
-    IsDefault: true
-    IfOnlineAutostart: true
-    CrtMode: true            # start with the CRT effect enabled
-    HiresMode: false         # merge interlaced field pairs (per-pixel average)
-    SoundAnalyzer: spectrum  # initial audio analyzer: "wave" (default) or "spectrum"
-    IpAddress: <ip of device>
-    VideoPort: 11000
-    AudioPort: 11001
-    DebugPort: 11002
-  DEVICE_NAME2:
-    Description: "Device name"
-    IfOnlineAutostart: false
-    IpAddress: <ip of device>
-    VideoPort: 21000
-    AudioPort: 21001
-    DebugPort: 21002
-StreamingTargets:
-  twitch: rtmp://live.twitch.tv/app/<stream_key>
-  OTHER: rtmp://
-ResourceUrl: http://hackerswithstyle.se/leet/search
-DatabaseClient: Assembly64  
-DumpFolder: <path to dump folder>
-ScreenshotFolder: <path to screenshot folder>
-RecordingFolder: <path to recording folder>
-Overlay:
-  ImagePath: <path to 1920x1080 overlay PNG with transparent stream area>
-  X: 160
-  Y: 100
-  WIDTH: 1536
-  HEIGHT: 1088
-Cameras:
-  webcam:                       # map key = label shown in the camera dropdown
-    DeviceID: "HD WebCam"       # exact dshow (Windows) / v4l2 (Linux) device name
-    X: 980                      # position in the 1280x720 output frame
-    Y: 60
-    WIDTH: 280
-    HEIGHT: 210
-    # Optional native capture parameters (leave unset for the device default):
-    CaptureWidth: 1280
-    CaptureHeight: 720
-    Framerate: 30
-    InputFormat: mjpeg          # dshow vcodec, e.g. "mjpeg" for cameras without a raw pin
-  moderator:                    # add as many cameras as you like
-    DeviceID: "Insta360 Link"
-    X: 980
-    Y: 290
-    WIDTH: 280
-    HEIGHT: 210
-    InputFormat: mjpeg
-```
-
-> **Note:** If you have more than one Ultimate64 board, you have to choose different ports for each board.
-
-> **Note:** Since version 0.6+, a separate installation of ffmpeg is no longer needed
 
 ---
 
