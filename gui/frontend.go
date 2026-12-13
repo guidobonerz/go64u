@@ -233,7 +233,8 @@ type deviceUI struct {
 	recording    bool
 	casting      bool
 	overlayOn    bool
-	crtOn        bool
+	crtOn        bool // crtMode == crtClassic: the video renderer builds CRT layers
+	crtMode      int  // crtOff, crtLite, crtClassic or crtTV
 	recRenderer  *streams.StreamRenderer
 	castRenderer *streams.StreamRenderer
 	rawFrameCh   chan rawFrameMsg
@@ -257,7 +258,9 @@ type deviceUI struct {
 	lastChecked time.Time
 }
 
-func (a *guiApp) handleDrop(devIdx int, name string) {
+// handleDrop runs a dropped program, or mounts a dropped disk image and
+// starts its first program; with mountOnly the image is just mounted.
+func (a *guiApp) handleDrop(devIdx int, name string, mountOnly bool) {
 	data, err := os.ReadFile(name)
 	if err != nil {
 		return
@@ -267,6 +270,10 @@ func (a *guiApp) handleDrop(devIdx int, name string) {
 	if isDiskImage(ext) {
 		device := a.dropTargetDevice(devIdx)
 		if device == nil {
+			return
+		}
+		if mountOnly {
+			commands.MountDiskImage([]string{"A", name})
 			return
 		}
 		a.mountAndAutoload(device, name)
@@ -346,7 +353,7 @@ func newApp() *guiApp {
 		devices[i].audioMonitor = true
 		devices[i].videoMonitor = true
 		devices[i].overlayOn = hasOverlay
-		devices[i].crtOn = devices[i].device.CrtMode
+		devices[i].setCrtMode(parseCrtMode(devices[i].device.CrtMode))
 		devices[i].spectrumMode = devices[i].device.SoundAnalyzer == "spectrum"
 	}
 
@@ -1173,7 +1180,7 @@ func (a *guiApp) startRecording(dev *deviceUI) {
 		return
 	}
 	renderer.SetOverlay(dev.overlayOn)
-	renderer.SetCrt(dev.crtOn)
+	renderer.SetCrt(dev.crtMode != crtOff)
 
 	a.mu.Lock()
 	dev.recRenderer = renderer
@@ -1244,7 +1251,7 @@ func (a *guiApp) startCasting(dev *deviceUI) {
 		return
 	}
 	renderer.SetOverlay(dev.overlayOn)
-	renderer.SetCrt(dev.crtOn)
+	renderer.SetCrt(dev.crtMode != crtOff)
 
 	a.mu.Lock()
 	dev.castRenderer = renderer

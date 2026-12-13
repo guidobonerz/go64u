@@ -134,7 +134,7 @@ func (a *guiApp) syncWindowSize() {
 	deviceCount := len(a.devices)
 	monitorPanels := len(a.monitorPanelsLocked())
 	a.mu.RUnlock()
-	w, h := computeTargetSize(a.keyboard, deviceCount, monitorPanels, a.keyboardVisible, a.sidebarFolded)
+	w, h := computeTargetSize(a.keyboard, deviceCount, monitorPanels, a.keyboardShown(), a.sidebarFolded)
 	if w == a.lastWindowW && h == a.lastWindowH {
 		return
 	}
@@ -175,7 +175,7 @@ func (a *guiApp) frame(ui *drazui.Ui) {
 		root.CutLeft(viewGap)
 	}
 	a.viewMonitors(ui, &root)
-	if a.keyboardVisible {
+	if a.keyboardShown() {
 		root.CutTop(viewGap)
 		a.keyboard.Draw(ui, drazui.Vec{X: root.X, Y: root.Y}, a.c64Font)
 	}
@@ -183,7 +183,7 @@ func (a *guiApp) frame(ui *drazui.Ui) {
 	ui.TextIn(footer.Inset(2), drazui.Left, nil, 13, a.hint, colorToggleOff)
 
 	// Files dropped on a monitor panel go to that device, others to the
-	// selected one.
+	// selected one. With shift held a disk image is only mounted.
 	for _, name := range ui.Input.Dropped {
 		devIdx := -1
 		for _, h := range a.dropHits {
@@ -192,7 +192,7 @@ func (a *guiApp) frame(ui *drazui.Ui) {
 				break
 			}
 		}
-		go a.handleDrop(devIdx, name)
+		go a.handleDrop(devIdx, name, ui.Input.Shift)
 	}
 
 	a.frameStats(time.Since(a.now))
@@ -221,11 +221,14 @@ func panel(ui *drazui.Ui, r drazui.Rect, border drazui.Color) {
 	ui.Border(r, viewBorder, border)
 }
 
-// tool is a toolbar icon button. A disabled one is gray and ignores the
-// mouse; hovering an enabled one shows hint in the footer.
+// tool is a toolbar icon button. A disabled one is gray and ignores clicks;
+// hovering any of them shows hint in the footer.
 func (a *guiApp) tool(ui *drazui.Ui, id string, box drazui.Rect, ic *drazui.Icon, enabled bool, col, hover drazui.Color, hint string) drazui.Resp {
 	if !enabled {
 		ui.Icon(ic, box, colorToggleOff)
+		if ui.Hovered(box) {
+			a.hint = hint
+		}
 		return drazui.Resp{}
 	}
 	resp := ui.IconButton(id, box, ic, col, hover)
@@ -298,7 +301,7 @@ func (a *guiApp) viewToolbar(ui *drazui.Ui, r drazui.Rect) {
 		}
 	}
 
-	if a.tool(ui, "keyboard", next(28, 10), iconKeyboard, true, actionColor(a.keyboardVisible), colorHoverWhite, "Toggle virtual keyboard").Clicked {
+	if a.tool(ui, "keyboard", next(28, 10), iconKeyboard, a.anyOnline(), actionColor(a.keyboardVisible), colorHoverWhite, "Toggle virtual keyboard").Clicked {
 		a.keyboardVisible = !a.keyboardVisible
 	}
 
@@ -372,15 +375,10 @@ func (a *guiApp) viewToolbar(ui *drazui.Ui, r drazui.Rect) {
 
 	a.viewCameraMenu(ui, next(28, 6))
 
-	ic, col, hover = stateIcon(dev.crtOn, dev.active, iconCrt, iconCrt)
-	if a.tool(ui, "crt", next(28, 6), ic, enabled, col, hover, "Toggle CRT effect on cast / recording").Clicked {
-		dev.crtOn = !dev.crtOn
-		if dev.castRenderer != nil {
-			dev.castRenderer.SetCrt(dev.crtOn)
-		}
-		if dev.recRenderer != nil {
-			dev.recRenderer.SetCrt(dev.crtOn)
-		}
+	ic, col, hover = stateIcon(dev.crtMode != crtOff, dev.active, iconCrt, iconCrt)
+	if a.tool(ui, "crt", next(28, 6), ic, enabled, col, hover,
+		"CRT effect: "+crtModeNames[dev.crtMode]+" (click for off / lite / CRT / TV; cast and recording use CRT)").Clicked {
+		dev.setCrtMode((dev.crtMode + 1) % crtModes)
 	}
 
 	// View-only toggle: always enabled and white; the icon reflects the
@@ -769,7 +767,7 @@ func (a *guiApp) viewMonitors(ui *drazui.Ui, area *drazui.Rect) {
 
 	cols, rows := monitorGrid(len(panels))
 	totalW := area.W
-	if a.keyboardVisible {
+	if a.keyboardShown() {
 		totalW = max(totalW, a.keyboard.MaxWidth())
 	}
 	cellW := (totalW - float32(cols-1)*viewGap) / float32(cols)
@@ -790,8 +788,9 @@ func (a *guiApp) viewMonitors(ui *drazui.Ui, area *drazui.Rect) {
 		}
 		ui.PopID()
 
+		shader := crtShaders[dev.crtMode]
 		if f := p.frame; f.img == nil {
-			ui.Image(a.deviceTestCard(dev), cell)
+			ui.ImageShader(a.deviceTestCard(dev), cell, shader)
 		} else {
 			if dev.tex == nil {
 				dev.tex = &drazui.Image{Nearest: true}
@@ -803,7 +802,10 @@ func (a *guiApp) viewMonitors(ui *drazui.Ui, area *drazui.Rect) {
 					dev.texAdd.SetRGBA(f.add)
 				}
 			}
-			ui.Image(dev.tex, cell)
+			if f.crt {
+				shader = nil // a frame rendered as CRT layers
+			}
+			ui.ImageShader(dev.tex, cell, shader)
 			if f.crt {
 				// The GPU does the CRT composition: blank the dark scanlines of
 				// the base layer, then add the dark-scanline layer on top.
@@ -859,4 +861,23 @@ func (a *guiApp) snapshot(dev *deviceUI) {
 		}
 		fmt.Printf("Screenshot saved: %s\n", path)
 	}()
+}
+
+// anyOnline reports whether at least one device is connected.
+func (a *guiApp) anyOnline() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	for i := range a.devices {
+		if a.devices[i].online {
+			return true
+		}
+	}
+	return false
+}
+
+// keyboardShown reports whether the virtual keyboard is displayed: it is
+// switched on and there is a connected device to type on. While everything
+// is disconnected it is hidden and its toolbar button is disabled.
+func (a *guiApp) keyboardShown() bool {
+	return a.keyboardVisible && a.anyOnline()
 }

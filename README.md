@@ -8,6 +8,8 @@ Ultimate64 Remote CLI
 go64u [command] [flags]
 ```
 
+The user guide — how to use the monitor window plus the reference of the configuration file and every command — is `doc/go64u-user-guide-en.pdf` (English) and `doc/go64u-user-guide-de.pdf` (German). Regenerate them with `python tools/user_guide.py` (needs `reportlab`; the text is in `tools/guide_en.py` and `tools/guide_de.py`).
+
 ## Contents
 
 - [How to start](#how-to-start)
@@ -67,7 +69,7 @@ The layout consists of three areas:
 | Record | Start/Stop MP4 recording (video + audio) |
 | Cast | Start/Stop streaming to a platform (e.g. Twitch) |
 | Overlay | Enable/Disable the stream overlay |
-| CRT | Enable/Disable the CRT scanline effect |
+| CRT | Cycle the monitor's CRT effect: off / lite (light scanlines) / CRT (scanlines + phosphor glow) / TV (shadow mask, bloom, curved glass, vignette). Cast and recording use the CRT effect in every mode but off |
 | Expand | Expand the selected monitor to full size (toggle) |
 | Reset | Send a reset to the U64 |
 | Power Off | Shut down the U64 |
@@ -90,7 +92,7 @@ When only **one device** is configured, the device-card column is hidden and tha
 - Devices that are offline or have stopped streams show a test card with the device name
 - Native resolution: 384x272 pixels (Ultimate64)
 - Scaling with rounded corners
-- Optional CRT scanline effect with phosphor bloom (per-device, default from the `CrtMode` flag)
+- Optional CRT scanline effect with phosphor bloom (per-device, default from `CrtMode`: `off`, `lite`, `crt` or `tv`)
 - Optional Hires (interlace) mode: merges each even/odd field pair by per-pixel color averaging (per-device `HiresMode` flag)
 
 ### Audio Analyzer
@@ -108,6 +110,7 @@ On Windows, files can be dragged and dropped onto a device monitor. The file is 
 
 - **PRG** files are loaded and run.
 - **Disk images** (`d64`/`g64`/`d71`/`g71`/`d81`) are mounted on drive A, the machine is reset, and the first program is auto-loaded (`LOAD"*",8,1` + `RUN`).
+- Hold **Shift** while dropping a disk image to only mount it on drive A: no reset, no auto-load.
 
 ### Recording & Streaming
 
@@ -176,7 +179,7 @@ Devices:
     Description: "Device Nme"
     IsDefault: true
     IfOnlineAutostart: true
-    CrtMode: true            # start with the CRT effect enabled
+    CrtMode: tv              # initial CRT effect: off (default), lite, crt or tv (true = crt)
     HiresMode: false         # merge interlaced field pairs (per-pixel average)
     SoundAnalyzer: spectrum  # initial audio analyzer: "wave" (default) or "spectrum"
     IpAddress: <ip of device>
