@@ -395,7 +395,34 @@ jobs:
           done
           ls -la out/
 
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: out/*.zip
-          generate_release_notes: true
+      # The release is created as a draft, filled and only then published, so
+      # a half-uploaded release is never visible. uploads.github.com sometimes
+      # fails ("Error uploading", "Error creating policy", HTTP 502): the
+      # upload is retried, and a draft left over from an earlier attempt is
+      # reused instead of tripping over it. --clobber replaces partial files.
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -e
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists already, reusing it."
+          else
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes
+          fi
+          ok=0
+          for try in 1 2 3 4 5; do
+            if gh release upload "$TAG" out/*.zip --clobber; then
+              ok=1
+              break
+            fi
+            echo "::warning::Upload failed (attempt $try of 5), retrying in 30 s."
+            sleep 30
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::Could not upload the release assets; the draft release $TAG is kept, re-run this job."
+            exit 1
+          fi
+          gh release edit "$TAG" --draft=false
+          gh release view "$TAG"
