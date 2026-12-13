@@ -70,7 +70,7 @@ jobs:
           Add-MpPreference -ExclusionProcess "mingw32-make.exe"
           Add-MpPreference -ExclusionProcess "nasm.exe"
 
-      # ----- Per-OS host deps (FFmpeg-build only — no Go, no Gio system libs) -----
+      # ----- Per-OS host deps (FFmpeg-build only — no Go, no GUI system libs) -----
 
       - name: Install host deps (Linux)
         if: runner.os == 'Linux'

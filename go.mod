@@ -8,6 +8,7 @@ require (
 	github.com/ebitengine/oto/v3 v3.5.1
 	github.com/fogleman/gg v1.3.0
 	github.com/guidobonerz/cmm v0.1.0
+	github.com/guidobonerz/drazui_go v0.0.0-20261213181009-15ee286fa7a2
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/mattn/go-sixel v0.0.14
 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646
@@ -28,7 +29,6 @@ require (
 	github.com/asticode/go-astikit v0.59.0 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
-	github.com/guidobonerz/drazui_go v0.0.0
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jfreymuth/pulse v0.1.3 // indirect
 	github.com/kr/pretty v0.3.0 // indirect
@@ -38,5 +38,3 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 )
-
-replace github.com/guidobonerz/drazui_go => ../drazui_go
