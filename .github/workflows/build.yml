@@ -334,7 +334,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # ----- Tag-driven release: collect all four artifacts and attach to a GitHub Release -----
+  # ----- Tag-driven release: collect all four artifacts, add the user guide
+  #       and attach one zip per platform to a GitHub Release. The zip is named
+  #       after the tag: go64u-<tag>-<platform>.zip, e.g. go64u-v1.5.0-windows-amd64.zip
 
   release:
     needs: build
@@ -343,11 +345,32 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The sources of the user guide (tools/, doc/ screenshots).
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
 
-      - name: Package each platform binary into a zip
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      # The PDFs are not in the repository (.gitignore: go64u*); build them
+      # from tools/guide_*.py. DejaVu is the font guide_lib.py uses on Linux.
+      - name: Build the user guide (PDF, English and German)
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu
+          python -m pip install reportlab
+          mkdir -p guide
+          python tools/user_guide.py guide
+          ls -la guide/
+
+      - name: Package each platform binary with the user guide into a zip
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -e
           mkdir -p out
@@ -361,7 +384,7 @@ jobs:
                 *) chmod +x "$f" ;;
               esac
               # -j: store filename only (drop the dist/<name>/ path prefix)
-              zip -j "out/go64u-${name}.zip" "$f"
+              zip -j "out/go64u-${TAG}-${name}.zip" "$f" guide/*.pdf
             done
           done
           ls -la out/
