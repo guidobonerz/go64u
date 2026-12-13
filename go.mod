@@ -3,7 +3,6 @@ module drazil.de/go64u
 go 1.26.0
 
 require (
-	gioui.org v0.10.3
 	github.com/asticode/go-astiav v0.42.0
 	github.com/dustin/go-humanize v1.1.0
 	github.com/ebitengine/oto/v3 v3.5.1
@@ -21,19 +20,23 @@ require (
 )
 
 require (
-	gioui.org/shader v1.0.9 // indirect
+	github.com/go-gl/gl v0.0.0-20231021071112-07e5d0ea2e71 // indirect
+	github.com/go-gl/glfw/v3.3/glfw v0.0.0-20250301202403-da16c1255728 // indirect
+)
+
+require (
 	github.com/asticode/go-astikit v0.59.0 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
-	github.com/go-text/typesetting v0.3.5 // indirect
-	github.com/godbus/dbus/v5 v5.2.4 // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
+	github.com/guidobonerz/drazui_go v0.0.0
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jfreymuth/pulse v0.1.3 // indirect
 	github.com/kr/pretty v0.3.0 // indirect
 	github.com/rogpeppe/go-internal v1.8.0 // indirect
 	github.com/soniakeys/quant v1.0.0 // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 )
+
+replace github.com/guidobonerz/drazui_go => ../drazui_go

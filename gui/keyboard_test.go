@@ -47,3 +47,14 @@ func TestKeyboardLayoutParses(t *testing.T) {
 		t.Error("COMMODORE OPTION key not found in layout")
 	}
 }
+
+func TestParseCrtMode(t *testing.T) {
+	for in, want := range map[string]int{
+		"": crtOff, "false": crtOff, "off": crtOff, "nonsense": crtOff,
+		"lite": crtLite, "crt": crtClassic, "true": crtClassic, " TV ": crtTV,
+	} {
+		if got := parseCrtMode(in); got != want {
+			t.Errorf("parseCrtMode(%q) = %d, want %d", in, got, want)
+		}
+	}
+}

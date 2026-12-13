@@ -56,7 +56,7 @@ type Device struct {
 	IsDefault          bool            `yaml:"IsDefault"`
 	HiresMode          bool            `yaml:"HiresMode"`
 	SoundAnalyzer      string          `yaml:"SoundAnalyzer"`
-	CrtMode            bool            `yaml:"CrtMode"`
+	CrtMode            string          `yaml:"CrtMode"` // off, lite, crt or tv (true = crt)
 	IfOnlineAutostart  bool            `yaml:"IfOnlineAutostart"`
 	IpAddress          string          `yaml:"IpAddress"`
 	AudioPort          int             `yaml:"AudioPort"`
