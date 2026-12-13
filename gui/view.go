@@ -124,9 +124,6 @@ func computeTargetSize(kb *VirtualKeyboard, deviceCount, monitorPanels int, keyb
 }
 
 func (a *guiApp) syncWindowSize() {
-	if a.linuxFixedSize {
-		return
-	}
 	// Size to the panels actually shown: in expansion mode the single full-width
 	// monitor is taller than the grid, so the window must grow to fit it. The
 	// device-card column stays reserved based on the device count.

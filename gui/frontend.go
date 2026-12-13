@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,8 +47,6 @@ type guiApp struct {
 	sidebarFolded   bool // when true, the device-card sidebar collapses to a narrow strip
 	lastWindowW     float32
 	lastWindowH     float32
-
-	linuxFixedSize bool
 
 	cameraMenuOpen bool
 	cameraRGBA     map[string]*image.RGBA   // per-camera thumbnail buffers (UI thread only)
@@ -373,7 +370,6 @@ func newApp() *guiApp {
 		Title:  "go64u - monitor",
 		Width:  maxW,
 		Height: maxH,
-		Fixed:  runtime.GOOS == "linux",
 	})
 	if err != nil {
 		panic(err)
@@ -405,7 +401,6 @@ func newApp() *guiApp {
 		selectedIdx:     selectedIdx,
 		keyboard:        kb,
 		keyboardVisible: kbVisible,
-		linuxFixedSize:  runtime.GOOS == "linux",
 		lastWindowW:     maxW,
 		lastWindowH:     maxH,
 		// A single configured device has no cards to switch between, so start in

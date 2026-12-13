@@ -91,9 +91,9 @@ vec3 mask(vec2 p, float s, float pitch) {
 // How much of the picture the curved position c (-1..1) still shows: 1
 // inside, falling smoothly to 0 across the round-cornered edge.
 float edge(vec2 c, vec2 outSize) {
-	vec2 half = outSize * 0.5;
+	vec2 hs = outSize * 0.5; // not "half": a reserved word, Mesa rejects it
 	float r = 0.03 * outSize.y;
-	vec2 q = abs(c) * half - half + vec2(r);
+	vec2 q = abs(c) * hs - hs + vec2(r);
 	float d = r - (length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0));
 	return smoothstep(0.0, 1.0, (d + 1.0) / 1.5);
 }
