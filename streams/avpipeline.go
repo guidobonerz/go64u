@@ -10,6 +10,11 @@ import (
 	"github.com/asticode/go-astiav"
 )
 
+type audioMsg struct {
+	buf     []byte
+	arrival time.Time
+}
+
 type videoFrameMsg struct {
 	buf         []byte
 	captureTime time.Time
@@ -87,7 +92,10 @@ type OutputPipeline struct {
 	bufPool      sync.Pool
 	videoDropped atomic.Int64
 
-	audioCh      chan []byte
+	audioCh      chan audioMsg
+	audioSync    audioSync
+	audioPending []byte // resampled PCM not yet encoded
+	audioStarted bool
 	audioDone    chan struct{}
 	audioPool    sync.Pool
 	audioDropped atomic.Int64
@@ -173,7 +181,7 @@ func NewMultiOutputPipeline(targets []OutputTarget, cfg StreamConfig, srcW, srcH
 
 	if p.hasAudio {
 		p.audioPool = sync.Pool{New: func() any { return make([]byte, 0, 1024) }}
-		p.audioCh = make(chan []byte, 256)
+		p.audioCh = make(chan audioMsg, 256)
 		p.audioDone = make(chan struct{})
 		go p.audioEncodeLoop()
 	}
@@ -469,6 +477,13 @@ func (p *OutputPipeline) videoEncodeLoop() {
 	defer close(p.videoDone)
 
 	for msg := range p.videoCh {
+		pts, ok := videoPts(msg.captureTime.Sub(p.startTime), p.fps, p.lastVideoPts)
+		if !ok {
+			// Ahead of the clock (see videoPts): leave this frame out.
+			p.bufPool.Put(msg.buf)
+			continue
+		}
+
 		if err := p.srcFrame.Data().SetBytes(msg.buf, 1); err != nil {
 			fmt.Printf("video encode: set bytes: %v\n", err)
 			p.bufPool.Put(msg.buf)
@@ -482,11 +497,6 @@ func (p *OutputPipeline) videoEncodeLoop() {
 			continue
 		}
 
-		elapsed := msg.captureTime.Sub(p.startTime)
-		pts := elapsed.Nanoseconds() * int64(p.fps) / 1_000_000_000
-		if pts <= p.lastVideoPts {
-			pts = p.lastVideoPts + 1
-		}
 		p.lastVideoPts = pts
 		p.videoFrame.SetPts(pts)
 		p.frameCount++
@@ -568,16 +578,17 @@ func (p *OutputPipeline) EncodeAudio(pcmData []byte) (err error) {
 
 	buf := p.audioPool.Get().([]byte)[:0]
 	buf = append(buf, pcmData...)
+	msg := audioMsg{buf: buf, arrival: time.Now()}
 
 	for {
 		select {
-		case p.audioCh <- buf:
+		case p.audioCh <- msg:
 			return nil
 		default:
 
 			select {
 			case old := <-p.audioCh:
-				p.audioPool.Put(old)
+				p.audioPool.Put(old.buf)
 				if n := p.audioDropped.Add(1); n%100 == 1 {
 					fmt.Printf("audio: dropped %d packets (muxer backpressure)\n", n)
 				}
@@ -589,12 +600,35 @@ func (p *OutputPipeline) EncodeAudio(pcmData []byte) (err error) {
 
 func (p *OutputPipeline) audioEncodeLoop() {
 	defer close(p.audioDone)
-	for buf := range p.audioCh {
-		if err := p.encodeAudioPCM(buf); err != nil {
+	for msg := range p.audioCh {
+		if err := p.encodeAudio(msg.buf, msg.arrival); err != nil {
 			fmt.Printf("audio encode: %v\n", err)
 		}
-		p.audioPool.Put(buf)
+		p.audioPool.Put(msg.buf)
 	}
+}
+
+// audioChunk is the number of frames handed to the encoder path at a time.
+const audioChunk = 192
+
+// encodeAudio brings one packet of the device, received at arrival, in step
+// with the clock of the video (see audioSync) and encodes the result.
+func (p *OutputPipeline) encodeAudio(pcmData []byte, arrival time.Time) error {
+	if !p.audioStarted {
+		// The audio timeline starts where the video's is at this moment.
+		p.audioStarted = true
+		p.audioPts = max(arrival.Sub(p.startTime).Nanoseconds()*audioOutRate/1_000_000_000, 0)
+	}
+	p.audioPending = append(p.audioPending, p.audioSync.feed(pcmData, arrival)...)
+	n := 0
+	for ; len(p.audioPending)-n >= audioChunk*4; n += audioChunk * 4 {
+		if err := p.encodeAudioPCM(p.audioPending[n : n+audioChunk*4]); err != nil {
+			p.audioPending = p.audioPending[:0]
+			return err
+		}
+	}
+	p.audioPending = append(p.audioPending[:0], p.audioPending[n:]...)
+	return nil
 }
 
 func (p *OutputPipeline) encodeAudioPCM(pcmData []byte) error {
