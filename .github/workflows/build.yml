@@ -86,8 +86,8 @@ jobs:
       # FFmpeg/x264 toolchain (nasm, make, patch, ...) is no longer needed
       # here — the prebuilt tarball ships ready-built .a archives. We do
       # still need: a C compiler for CGO, pkg-config to read the .pc files
-      # from the tarball, zstd to extract it, and the Gio system libs on
-      # Linux for the Gio CGO portion.
+      # from the tarball, zstd to extract it, and the X11/OpenGL system libs on
+      # Linux for the GLFW CGO portion of the GUI (drazui_go).
 
       - name: Install host deps (Linux)
         if: runner.os == 'Linux'
@@ -95,10 +95,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc pkg-config zstd \
-            libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcursor-dev libxfixes-dev \
-            libgles2-mesa-dev libegl1-mesa-dev \
-            libwayland-dev libvulkan-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev \
+            libxi-dev libxxf86vm-dev libgl1-mesa-dev \
             libasound2-dev
 
       - name: Install host deps (macOS)
@@ -216,8 +214,8 @@ jobs:
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
           PKG_FLAGS="$(pkg-config --static --libs libavcodec libavformat libavutil libswscale libswresample)"
           export CGO_LDFLAGS="$PKG_FLAGS -lm -lz -ldl -lpthread"
-          # Hinweis: kein `-extldflags '-static'` auf Linux — Gio braucht
-          # X11/Wayland/EGL/Vulkan/ALSA als dynamische System-Libs. FFmpeg/x264
+          # Hinweis: kein `-extldflags '-static'` auf Linux — die GUI (GLFW) braucht
+          # X11/OpenGL/ALSA als dynamische System-Libs. FFmpeg/x264
           # bleiben statisch (nur .a im PREFIX vorhanden), libc/pthread/X11
           # werden bewusst dynamisch gelinkt. Konsistenz mit Windows ist hier
           # nicht möglich, weil Windows keine vergleichbaren System-GUI-Libs

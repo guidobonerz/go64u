@@ -11,7 +11,7 @@ go64u [command] [flags]
 ## Contents
 
 - [How to start](#how-to-start)
-- [GUI Frontend (Gio UI)](#gui-frontend-gio-ui)
+- [GUI Frontend](#gui-frontend)
 - [Screenshots](#screenshots)
 - [Installation](#installation)
 - [Global Flags](#global-flags)
@@ -43,9 +43,9 @@ go64u <command>
 
 ---
 
-## GUI Frontend (Gio UI)
+## GUI Frontend
 
-The graphical interface is launched without the `--terminal` flag and uses the **Gio UI** framework (`gioui.org`). The window has a resolution of 800x680 pixels with a dark Material Design theme.
+The graphical interface is launched without the `--terminal` flag and uses **drazui_go** (`github.com/guidobonerz/drazui_go`), a small immediate-mode UI rendered with OpenGL in a GLFW window. The window sizes itself to its content and has a dark, square theme.
 
 ### Layout
 

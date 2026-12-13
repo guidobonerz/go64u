@@ -4,24 +4,12 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"image"
-	"image/color"
 	"strconv"
 	"strings"
 
 	"drazil.de/go64u/util"
 
-	"gioui.org/font"
-	"gioui.org/io/key"
-	"gioui.org/layout"
-	"gioui.org/op"
-	"gioui.org/op/clip"
-	"gioui.org/op/paint"
-	"gioui.org/text"
-	"gioui.org/unit"
-	"gioui.org/widget"
-	"gioui.org/widget/material"
-
+	drazui "github.com/guidobonerz/drazui_go"
 	"golang.org/x/exp/shiny/materialdesign/icons"
 )
 
@@ -50,8 +38,6 @@ const (
 	codeCommodore = 2
 	codeCtrl      = 3
 )
-
-const C64ProTypeface font.Typeface = "C64Pro"
 
 type Key struct {
 	ID               int        `json:"id"`
@@ -82,9 +68,9 @@ type KeyEvent struct {
 }
 
 type keyCell struct {
-	key    Key
-	click  widget.Clickable
-	toggle widget.Bool
+	key     Key
+	on      bool // OPTION keys: latched
+	hovered bool
 }
 
 type VirtualKeyboard struct {
@@ -94,25 +80,13 @@ type VirtualKeyboard struct {
 	listeners   []func(KeyEvent)
 
 	keyByText     map[string]*keyCell
-	keyByPhysName map[key.Name]*keyCell
+	keyByPhysName map[string]*keyCell
 	keyByASCII    map[rune]*keyCell
 
 	layout kbLayout
-
-	cacheOps   op.Ops
-	cacheCall  op.CallOp
-	cacheValid bool
-	cacheState int
-	cacheRowH  int
-	cacheUnitW int
-	cacheGap   int
 }
 
-func (vk *VirtualKeyboard) invalidateCache() {
-	vk.cacheValid = false
-}
-
-func isLetterName(name key.Name) bool {
+func isLetterName(name string) bool {
 	return len(name) == 1 && name[0] >= 'A' && name[0] <= 'Z'
 }
 
@@ -127,7 +101,7 @@ type hostSymbol struct{ plain, shifted rune }
 
 type usSymbol = hostSymbol
 
-var usHostSymbol = map[key.Name]usSymbol{
+var usHostSymbol = map[string]usSymbol{
 	"1":  {'1', '!'},
 	"2":  {'2', '@'},
 	"3":  {'3', '#'},
@@ -139,7 +113,7 @@ var usHostSymbol = map[key.Name]usSymbol{
 	"9":  {'9', '('},
 	"0":  {'0', ')'},
 	"-":  {'-', '_'},
-	"+":  {'=', '+'},
+	"=":  {'=', '+'},
 	"[":  {'[', '{'},
 	"]":  {']', '}'},
 	";":  {';', ':'},
@@ -151,7 +125,7 @@ var usHostSymbol = map[key.Name]usSymbol{
 	"`":  {'`', '~'},
 }
 
-var deHostSymbol = map[key.Name]hostSymbol{
+var deHostSymbol = map[string]hostSymbol{
 	"0": {'0', '='},
 	"1": {'1', '!'},
 	"2": {'2', '"'},
@@ -168,7 +142,7 @@ var deHostSymbol = map[key.Name]hostSymbol{
 	".": {'.', ':'},
 }
 
-func hostSymbolTable(l kbLayout) map[key.Name]hostSymbol {
+func hostSymbolTable(l kbLayout) map[string]hostSymbol {
 	if l == layoutDE {
 		return deHostSymbol
 	}
@@ -246,53 +220,54 @@ func (vk *VirtualKeyboard) buildKeyIndices() {
 
 	pick := func(jsonName string) *keyCell { return byJSONName[jsonName] }
 	pickText := func(t string) *keyCell { return vk.keyByText[t] }
-	vk.keyByPhysName = map[key.Name]*keyCell{
-		key.NameReturn:         pick("RETURN"),
-		key.NameEnter:          pick("RETURN"),
-		key.NameSpace:          pickText("SPACE"),
-		key.NameLeftArrow:      pick("LEFT"),
-		key.NameRightArrow:     pick("RIGHT"),
-		key.NameUpArrow:        pick("UP"),
-		key.NameDownArrow:      pick("DOWN"),
-		key.NameDeleteBackward: pick("DELETE"),
-		key.NameDeleteForward:  pick("INSERT"),
-		key.NameHome:           pick("HOME"),
-		key.NameEscape:         pick("RUN/STOP"),
-		key.NameF1:             pickText("F1"),
-		key.NameF2:             pickText("F2"),
-		key.NameF3:             pickText("F3"),
-		key.NameF4:             pickText("F4"),
-		key.NameF5:             pickText("F5"),
-		key.NameF6:             pickText("F6"),
-		key.NameF7:             pickText("F7"),
-		key.NameF8:             pickText("F8"),
+	vk.keyByPhysName = map[string]*keyCell{
+		drazui.KeyEnter:     pick("RETURN"),
+		drazui.KeySpace:     pickText("SPACE"),
+		drazui.KeyLeft:      pick("LEFT"),
+		drazui.KeyRight:     pick("RIGHT"),
+		drazui.KeyUp:        pick("UP"),
+		drazui.KeyDown:      pick("DOWN"),
+		drazui.KeyBackspace: pick("DELETE"),
+		drazui.KeyDelete:    pick("INSERT"),
+		drazui.KeyHome:      pick("HOME"),
+		drazui.KeyEscape:    pick("RUN/STOP"),
+		"F1":                pickText("F1"),
+		"F2":                pickText("F2"),
+		"F3":                pickText("F3"),
+		"F4":                pickText("F4"),
+		"F5":                pickText("F5"),
+		"F6":                pickText("F6"),
+		"F7":                pickText("F7"),
+		"F8":                pickText("F8"),
 	}
 }
 
-func (vk *VirtualKeyboard) HandlePhysicalKey(name key.Name, mods key.Modifiers) bool {
+// HandlePhysicalKey maps a key of the host keyboard to a C64 key and fires it.
+func (vk *VirtualKeyboard) HandlePhysicalKey(ev drazui.KeyEvent) bool {
+	name := ev.Name
 	if cell := vk.keyByPhysName[name]; cell != nil {
-		vk.fire(KeyEvent{Key: cell.key, Code: cell.key.resolveCode(vk.modState(mods, true))})
+		vk.fire(KeyEvent{Key: cell.key, Code: cell.key.resolveCode(vk.modState(ev))})
 		return true
 	}
 
 	if isLetterName(name) {
-		if cell := vk.keyByText[string(name)]; cell != nil {
-			vk.fire(KeyEvent{Key: cell.key, Code: cell.key.resolveCode(vk.modState(mods, true))})
+		if cell := vk.keyByText[name]; cell != nil {
+			vk.fire(KeyEvent{Key: cell.key, Code: cell.key.resolveCode(vk.modState(ev))})
 			return true
 		}
 		return false
 	}
 
-	if mods&(key.ModCtrl|key.ModCommand|key.ModAlt) != 0 {
-		if cell := vk.keyByText[string(name)]; cell != nil {
-			vk.fire(KeyEvent{Key: cell.key, Code: cell.key.resolveCode(vk.modState(mods, true))})
+	if ev.Ctrl || ev.Meta || ev.Alt {
+		if cell := vk.keyByText[name]; cell != nil {
+			vk.fire(KeyEvent{Key: cell.key, Code: cell.key.resolveCode(vk.modState(ev))})
 			return true
 		}
 	}
 
 	if sym, ok := hostSymbolTable(vk.layout)[name]; ok {
 		r := sym.plain
-		if mods&key.ModShift != 0 {
+		if ev.Shift {
 			r = sym.shifted
 		}
 		if r == 0 {
@@ -307,15 +282,15 @@ func (vk *VirtualKeyboard) HandlePhysicalKey(name key.Name, mods key.Modifiers) 
 	return false
 }
 
-func (vk *VirtualKeyboard) modState(mods key.Modifiers, includeShift bool) int {
+func (vk *VirtualKeyboard) modState(ev drazui.KeyEvent) int {
 	state := vk.optionState
-	if includeShift && mods&key.ModShift != 0 {
+	if ev.Shift {
 		state |= optShift
 	}
-	if mods&(key.ModCtrl|key.ModCommand) != 0 {
+	if ev.Ctrl || ev.Meta {
 		state |= optCommodore
 	}
-	if mods&key.ModAlt != 0 {
+	if ev.Alt {
 		state |= optCT
 	}
 	return state
@@ -404,8 +379,8 @@ func (k *Key) resolveToggleCode(on bool) int {
 	return v
 }
 
-var iconByKeyName = func() map[string]*widget.Icon {
-	m := map[string]*widget.Icon{}
+var iconByKeyName = func() map[string]*drazui.Icon {
+	m := map[string]*drazui.Icon{}
 	for name, data := range map[string][]byte{
 		"UP":          icons.HardwareKeyboardArrowUp,
 		"DOWN":        icons.HardwareKeyboardArrowDown,
@@ -421,26 +396,24 @@ var iconByKeyName = func() map[string]*widget.Icon {
 		"DELETE":      icons.NavigationArrowBack,
 		"RETURN":      icons.HardwareKeyboardReturn,
 	} {
-		if ic, err := widget.NewIcon(data); err == nil {
-			m[name] = ic
-		}
+		m[name] = drazui.NewIcon(data)
 	}
 	return m
 }()
 
 var (
-	kbBg            = color.NRGBA{R: 30, G: 30, B: 30, A: 255}
-	kbKeyBg         = color.NRGBA{R: 70, G: 70, B: 70, A: 255}
-	kbFunctionBg    = color.NRGBA{R: 95, G: 95, B: 95, A: 255}
-	kbOptionBg      = color.NRGBA{R: 60, G: 60, B: 80, A: 255}
-	kbOptionOn      = color.NRGBA{R: 103, G: 255, B: 69, A: 255}
-	kbBorder        = color.NRGBA{R: 25, G: 25, B: 25, A: 255}
-	kbText          = color.NRGBA{R: 230, G: 230, B: 230, A: 255}
-	kbTextOnLight   = color.NRGBA{R: 0, G: 0, B: 0, A: 255}
-	kbColorBoxBlack = color.NRGBA{R: 0, G: 0, B: 0, A: 255}
+	kbBg          = drazui.Hex(0x1e1e1e)
+	kbKeyBg       = drazui.Hex(0x464646)
+	kbFunctionBg  = drazui.Hex(0x5f5f5f)
+	kbOptionBg    = drazui.Hex(0x3c3c50)
+	kbOptionOn    = drazui.Hex(0x67ff45)
+	kbBorder      = drazui.Hex(0x191919)
+	kbText        = drazui.Hex(0xe6e6e6)
+	kbTextOnLight = drazui.Hex(0x000000)
 )
 
-func (vk *VirtualKeyboard) MaxWidthDp() unit.Dp {
+// MaxWidth is the width of the widest key row, in logical units.
+func (vk *VirtualKeyboard) MaxWidth() float32 {
 	maxRowSize := 0.0
 	for _, row := range vk.rows {
 		var sum float64
@@ -451,107 +424,71 @@ func (vk *VirtualKeyboard) MaxWidthDp() unit.Dp {
 			maxRowSize = sum
 		}
 	}
-	return unit.Dp(maxRowSize * 25)
+	return float32(maxRowSize * viewKbUnit)
 }
 
-func (vk *VirtualKeyboard) MaxWidth(gtx layout.Context) int {
-	return gtx.Dp(vk.MaxWidthDp())
-}
+// Draw handles the mouse and draws the keyboard with its top left corner at
+// pos. c64 is the font of the C64 glyphs.
+func (vk *VirtualKeyboard) Draw(ui *drazui.Ui, pos drazui.Vec, c64 *drazui.Font) {
+	ui.Fill(drazui.R(pos.X, pos.Y, vk.MaxWidth(), float32(len(vk.rows))*viewKbUnit), kbBg)
 
-func (vk *VirtualKeyboard) Layout(th *material.Theme, gtx layout.Context) layout.Dimensions {
-	rowH := gtx.Dp(unit.Dp(25))
-	unitW := gtx.Dp(unit.Dp(25))
-	gap := gtx.Dp(unit.Dp(2))
-
-	totalW := vk.MaxWidth(gtx)
-	if totalW <= 0 {
-		return layout.Dimensions{}
-	}
-
-	vk.processInput(gtx)
-
-	if !vk.cacheValid || vk.cacheState != vk.optionState ||
-		vk.cacheRowH != rowH || vk.cacheUnitW != unitW || vk.cacheGap != gap {
-		vk.cacheOps.Reset()
-		rec := op.Record(&vk.cacheOps)
-		recGtx := gtx
-		recGtx.Ops = &vk.cacheOps
-
-		clipArea := clip.Rect{Max: image.Pt(totalW, rowH*len(vk.rows))}.Push(recGtx.Ops)
-		paint.Fill(recGtx.Ops, kbBg)
-		clipArea.Pop()
-
-		vk.eachCell(rowH, unitW, gap, func(c *keyCell, rect image.Rectangle) {
-			vk.drawCell(th, recGtx, c, rect)
-		})
-
-		vk.cacheCall = rec.Stop()
-		vk.cacheValid = true
-		vk.cacheState = vk.optionState
-		vk.cacheRowH, vk.cacheUnitW, vk.cacheGap = rowH, unitW, gap
-	}
-	vk.cacheCall.Add(gtx.Ops)
-
-	// Hover highlight is drawn outside the cached macro: it changes per pointer
-	// move, independent of optionState/metrics, so it must not be baked in.
-	vk.eachCell(rowH, unitW, gap, func(c *keyCell, rect image.Rectangle) {
-		if c.key.Type == "FILLER" || !vk.cellHovered(c) {
-			return
-		}
-		radius := gtx.Dp(unit.Dp(4))
-		off := op.Offset(rect.Min).Push(gtx.Ops)
-		rr := clip.RRect{
-			Rect: image.Rect(0, 0, rect.Dx(), rect.Dy()),
-			SE:   radius, SW: radius, NE: radius, NW: radius,
-		}
-		strokeStack := clip.Stroke{Path: rr.Path(gtx.Ops), Width: 1}.Op().Push(gtx.Ops)
-		paint.Fill(gtx.Ops, keyTextColor(c))
-		strokeStack.Pop()
-		off.Pop()
-	})
-
-	return layout.Dimensions{Size: image.Pt(totalW, rowH*len(vk.rows))}
-}
-
-// eachCell walks every cell with its on-screen rectangle, applying the same
-// float-accumulated geometry the draw pass uses so hover overlays and cached
-// visuals stay pixel-aligned.
-func (vk *VirtualKeyboard) eachCell(rowH, unitW, gap int, fn func(c *keyCell, rect image.Rectangle)) {
-	unitWf := float64(unitW)
-	for r, row := range vk.rows {
-		yTop := r * rowH
-		var xF float64
-		for _, c := range row {
-			x0 := int(xF)
-			xF += c.key.Size * unitWf
-			x1 := int(xF)
-			w := x1 - x0
-			if w <= 0 {
-				continue
+	// Input first, so that every key is drawn with the new option state.
+	newState := 0
+	vk.eachCell(pos, func(c *keyCell, rect drazui.Rect) {
+		ui.PushID(c.key.ID)
+		resp := ui.Interact(ui.ID("key"), rect)
+		ui.PopID()
+		c.hovered = resp.Hovered
+		if c.key.Type == "OPTION" {
+			if resp.Clicked {
+				c.on = !c.on
 			}
-			rect := image.Rect(x0+gap/2, yTop+gap/2, x1-gap/2, yTop+rowH-gap/2)
-			fn(c, rect)
+			if c.on {
+				newState |= c.key.Index
+			}
+		} else if resp.Clicked {
+			vk.fire(KeyEvent{Key: c.key, Code: c.key.resolveCode(vk.optionState)})
+		}
+	})
+	if changed := newState ^ vk.optionState; changed != 0 {
+		vk.optionState = newState
+		for _, row := range vk.rows {
+			for _, c := range row {
+				if c.key.Type == "OPTION" && c.key.Index&changed != 0 {
+					vk.fire(KeyEvent{Key: c.key, Code: c.key.resolveToggleCode(c.on)})
+				}
+			}
+		}
+	}
+
+	vk.eachCell(pos, func(c *keyCell, rect drazui.Rect) { vk.drawCell(ui, c, rect, c64) })
+}
+
+// eachCell walks every key with its on-screen rectangle; fillers are skipped.
+func (vk *VirtualKeyboard) eachCell(pos drazui.Vec, fn func(c *keyCell, rect drazui.Rect)) {
+	const gap = 2
+	for r, row := range vk.rows {
+		x := pos.X
+		for _, c := range row {
+			w := float32(c.key.Size * viewKbUnit)
+			if w > gap && c.key.Type != "FILLER" {
+				fn(c, drazui.R(x+gap/2, pos.Y+float32(r)*viewKbUnit+gap/2, w-gap, viewKbUnit-gap))
+			}
+			x += w
 		}
 	}
 }
 
-// keyTextColor returns the color the cell's label/glyph is drawn in. Used for
-// both the label and the rectangular borders so they always share one color.
-// darken returns a slightly darker shade of c (~82% brightness), preserving alpha.
-func darken(c color.NRGBA) color.NRGBA {
-	const f = 210 // out of 256
-	return color.NRGBA{
-		R: byte(int(c.R) * f >> 8),
-		G: byte(int(c.G) * f >> 8),
-		B: byte(int(c.B) * f >> 8),
-		A: c.A,
-	}
+// darken returns a slightly darker shade of c (~82% brightness).
+func darken(c drazui.Color) drazui.Color {
+	return c.Mix(drazui.RGBA(0, 0, 0, c.A()), 0.18)
 }
 
-func keyTextColor(c *keyCell) color.NRGBA {
+// keyTextColor returns the color the cell's label/glyph is drawn in.
+func keyTextColor(c *keyCell) drazui.Color {
 	switch c.key.Type {
 	case "OPTION":
-		if c.toggle.Value {
+		if c.on {
 			return kbTextOnLight
 		}
 	case "COLOR":
@@ -562,60 +499,14 @@ func keyTextColor(c *keyCell) color.NRGBA {
 	return kbText
 }
 
-// cellHovered reports whether the pointer is over the cell. OPTION cells use a
-// widget.Bool, the rest a widget.Clickable; both track hover via the per-frame
-// Update calls in processInput.
-func (vk *VirtualKeyboard) cellHovered(c *keyCell) bool {
-	if c.key.Type == "OPTION" {
-		return c.toggle.Hovered()
-	}
-	return c.click.Hovered()
-}
-
-func (vk *VirtualKeyboard) processInput(gtx layout.Context) {
-	newState := 0
-	for _, row := range vk.rows {
-		for _, c := range row {
-			k := c.key
-			if k.Type == "OPTION" {
-
-				_ = c.toggle.Update(gtx)
-				if c.toggle.Value {
-					newState |= k.Index
-				}
-				continue
-			}
-			if c.click.Clicked(gtx) {
-				vk.fire(KeyEvent{Key: c.key, Code: c.key.resolveCode(vk.optionState)})
-			}
-		}
-	}
-	if newState != vk.optionState {
-		changed := newState ^ vk.optionState
-		vk.optionState = newState
-
-		for _, row := range vk.rows {
-			for _, c := range row {
-				if c.key.Type == "OPTION" && c.key.Index&changed != 0 {
-					vk.fire(KeyEvent{Key: c.key, Code: c.key.resolveToggleCode(c.toggle.Value)})
-				}
-			}
-		}
-	}
-}
-
-func (vk *VirtualKeyboard) drawCell(th *material.Theme, gtx layout.Context, c *keyCell, rect image.Rectangle) {
-	if c.key.Type == "FILLER" {
-		return
-	}
-
+func (vk *VirtualKeyboard) drawCell(ui *drazui.Ui, c *keyCell, rect drazui.Rect, c64 *drazui.Font) {
 	bg := kbKeyBg
 	switch c.key.Type {
 	case "FUNCTION":
 		bg = kbFunctionBg
 	case "OPTION":
 		bg = kbOptionBg
-		if c.toggle.Value {
+		if c.on {
 			bg = kbOptionOn
 		}
 	case "COLOR":
@@ -623,110 +514,50 @@ func (vk *VirtualKeyboard) drawCell(th *material.Theme, gtx layout.Context, c *k
 	}
 	textCol := keyTextColor(c)
 
-	radius := gtx.Dp(unit.Dp(4))
-	rrSize := image.Pt(rect.Dx(), rect.Dy())
-
-	defer op.Offset(rect.Min).Push(gtx.Ops).Pop()
-	{
-		rr := clip.RRect{
-			Rect: image.Rect(0, 0, rrSize.X, rrSize.Y),
-			SE:   radius, SW: radius, NE: radius, NW: radius,
-		}
-		stack := rr.Push(gtx.Ops)
-		paint.Fill(gtx.Ops, bg)
-		stack.Pop()
-
-		strokeRR := clip.RRect{
-			Rect: image.Rect(0, 0, rrSize.X, rrSize.Y),
-			SE:   radius, SW: radius, NE: radius, NW: radius,
-		}
-		strokeStack := clip.Stroke{Path: strokeRR.Path(gtx.Ops), Width: 1}.Op().Push(gtx.Ops)
-		paint.Fill(gtx.Ops, kbBorder)
-		strokeStack.Pop()
+	ui.Fill(rect, bg)
+	border := kbBorder
+	if c.hovered {
+		border = textCol
 	}
+	ui.Border(rect, 1, border)
 
 	// While a glyph-altering modifier is latched (shift / reverse / commodore),
 	// fill a narrow rectangle behind the glyph slightly darker than the base key
 	// color, as a cue that an alternate glyph is active. KEY cells only.
 	if c.key.Type == "KEY" && vk.optionState&(optShift|optReverse|optCommodore) != 0 {
-		padX := gtx.Dp(unit.Dp(3))
-		padY := gtx.Dp(unit.Dp(3))
-		plate := clip.Rect(image.Rect(padX, padY, rrSize.X-padX, rrSize.Y-padY)).Push(gtx.Ops)
-		paint.Fill(gtx.Ops, darken(bg))
-		plate.Pop()
+		ui.Fill(rect.Inset(3), darken(bg))
 	}
 
-	cellGtx := gtx
-	cellGtx.Constraints = layout.Exact(rrSize)
-
-	contents := func(gtx layout.Context) layout.Dimensions {
-
-		if c.key.Type == "COLOR" || c.key.Text == "SPACE" {
-			return layout.Dimensions{Size: gtx.Constraints.Min}
-		}
-
-		if ic, ok := iconByKeyName[c.key.Name]; ok {
-			return layoutCellIcon(gtx, ic, textCol)
-		}
-		return layoutCellLabel(th, gtx, &c.key, c.key.resolveDisplay(vk.optionState), textCol)
-	}
-
-	if c.key.Type == "OPTION" {
-		c.toggle.Layout(cellGtx, func(gtx layout.Context) layout.Dimensions {
-			return contents(gtx)
-		})
+	if c.key.Type == "COLOR" || c.key.Text == "SPACE" {
 		return
 	}
-	c.click.Layout(cellGtx, func(gtx layout.Context) layout.Dimensions {
-		return contents(gtx)
-	})
-}
-
-func layoutCellIcon(gtx layout.Context, ic *widget.Icon, col color.NRGBA) layout.Dimensions {
-	cell := gtx.Constraints.Min
-	side := min(cell.X, cell.Y) * 7 / 10
-	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		gtx.Constraints = layout.Exact(image.Pt(side, side))
-		ic.Layout(gtx, col)
-		return layout.Dimensions{Size: image.Pt(side, side)}
-	})
-}
-
-func layoutCellLabel(th *material.Theme, gtx layout.Context, k *Key, txt string, col color.NRGBA) layout.Dimensions {
-	if txt == "" {
-		return layout.Dimensions{Size: gtx.Constraints.Min}
+	if ic, ok := iconByKeyName[c.key.Name]; ok {
+		side := min(rect.W, rect.H) * 0.7
+		ui.Icon(ic, rect.Centered(side, side), textCol)
+		return
 	}
 
-	useC64 := k.Symbol || (k.Type == "KEY" && len(k.DisplayOptions) > 0)
-	size := unit.Sp(12)
+	k := &c.key
+	var font *drazui.Font
+	var size float32 = 12
 	if k.Type == "FUNCTION" || k.Type == "COLOR" || k.Type == "OPTION" {
-		size = unit.Sp(11)
+		size = 11
 	}
-	if useC64 {
-		size = unit.Sp(16)
+	if k.Symbol || (k.Type == "KEY" && len(k.DisplayOptions) > 0) {
+		font, size = c64, 16
 	}
-
-	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		lbl := material.Label(th, size, txt)
-		lbl.Color = col
-		lbl.Alignment = text.Middle
-		lbl.MaxLines = 1
-		if useC64 {
-			lbl.Font.Typeface = C64ProTypeface
-		}
-		return lbl.Layout(gtx)
-	})
+	ui.TextIn(rect, drazui.Center, font, size, k.resolveDisplay(vk.optionState), textCol)
 }
 
-func paletteColor(idx int) color.NRGBA {
+func paletteColor(idx int) drazui.Color {
 	pal := util.GetPalette()
 	if idx < 0 || idx >= len(pal) {
-		return kbColorBoxBlack
+		return drazui.Hex(0)
 	}
 	r, g, b, a := pal[idx].RGBA()
-	return color.NRGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: uint8(a >> 8)}
+	return drazui.RGBA(uint8(r>>8), uint8(g>>8), uint8(b>>8), uint8(a>>8))
 }
 
-func luminance(c color.NRGBA) int {
-	return (int(c.R)*299 + int(c.G)*587 + int(c.B)*114) / 1000
+func luminance(c drazui.Color) int {
+	return (int(c.R())*299 + int(c.G())*587 + int(c.B())*114) / 1000
 }
