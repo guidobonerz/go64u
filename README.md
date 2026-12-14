@@ -201,6 +201,7 @@ DatabaseClient: Assembly64
 DumpFolder: <path to dump folder>
 ScreenshotFolder: <path to screenshot folder>
 RecordingFolder: <path to recording folder>
+RecordSplit: false # true: GUI recordings write video and audio to separate files
 Overlay:
   ImagePath: <path to 1920x1080 overlay PNG with transparent stream area>
   X: 160
@@ -415,7 +416,7 @@ Stream to your favourite streaming platform (e.g. Twitch/YouTube). Starts both v
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--target` | string | *(empty)* | Streaming platform (e.g. twitch, youtube) |
-| `--record` | string | *(empty)* | Record locally: `audio`, `video`, or `both` |
+| `--record` | string | *(empty)* | Record locally: `audio`, `video`, `both`, or `split` (writes `<name>_video.mp4` and `<name>_audio.m4a`) |
 | `--no-overlay` | string | *(empty)* | Disable overlay for: `stream`, `record`, or `both` |
 
 ---

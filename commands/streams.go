@@ -83,7 +83,7 @@ func StreamCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("target", "", "streaming platform (e.g. twitch, youtube)")
-	cmd.Flags().String("record", "", "record locally: audio, video, or both")
+	cmd.Flags().String("record", "", "record locally: audio, video, both, or split (video and audio in separate files)")
 	cmd.Flags().String("no-overlay", "", "disable overlay for: stream, record, or both")
 	return cmd
 }

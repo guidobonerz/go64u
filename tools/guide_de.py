@@ -371,7 +371,7 @@ table(["Befehl", "Wirkung"], [
     ["`cd [pfad/disk-image]`", "Wechselt das Verzeichnis auf dem Ultimate."],
     ["`asc`", "Tonsteuerung: Gerät wählen, Ton abspielen und anhalten."],
     ["`stream`", "Überträgt an eine Plattform. `--target` Name aus `StreamingTargets`, "
-     "`--record` nimmt zusätzlich auf (`audio`, `video`, `both`), `--no-overlay` "
+     "`--record` nimmt zusätzlich auf (`audio`, `video`, `both` oder `split` für getrennte Video- und Audiodatei), `--no-overlay` "
      "lässt das Overlay weg (`stream`, `record`, `both`)."],
     ["`query`", "Sucht in der Datenbank; ohne Angaben nach Disk-Images des "
      "laufenden Jahres."],

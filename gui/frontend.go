@@ -1156,6 +1156,8 @@ func (a *guiApp) startRecording(dev *deviceUI) {
 		recordMode = "audio"
 	} else if !dev.audioMonitor {
 		recordMode = "video"
+	} else if config.GetConfig().RecordSplit {
+		recordMode = streams.RecordSplit
 	}
 
 	recordPath := fmt.Sprintf("%sstream_%s.mp4",

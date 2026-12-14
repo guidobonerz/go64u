@@ -10,6 +10,8 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -29,13 +31,18 @@ const (
 	SourceWindow   = "window"
 )
 
+// RecordSplit is the record mode that writes video and audio to two files.
+const RecordSplit = "split"
+
 type StreamRenderer struct {
 	Fps         int
 	ScaleFactor int
 	Url         string
 	LogLevel    string
 	RecordPath  string
-	RecordMode  string
+	// RecordMode: "audio", "video", "split" (video and audio in separate
+	// files next to RecordPath), anything else = both in one file.
+	RecordMode string
 	NoOverlay   string
 	// Source selects what to stream: "" / "ultimate" (default) = C64 video,
 	// "screen" = whole desktop, "window" = the window named by WindowTitle.
@@ -196,6 +203,36 @@ func (d *StreamRenderer) srcDims(withOverlay bool) (int, int) {
 	return 484, 272
 }
 
+// SplitRecordPaths returns the video and audio file written for recordPath in
+// split mode: <name>_video.mp4 and <name>_audio.m4a.
+func SplitRecordPaths(recordPath string) (video, audio string) {
+	base := strings.TrimSuffix(recordPath, filepath.Ext(recordPath))
+	return base + "_video.mp4", base + "_audio.m4a"
+}
+
+// recordTargets returns the recording outputs: one file, or in split mode a
+// video-only and an audio-only file fed by the same encoders, so both share
+// one timeline and line up again when placed at the same start.
+func (d *StreamRenderer) recordTargets() []OutputTarget {
+	if d.RecordMode != RecordSplit {
+		return []OutputTarget{{URL: d.RecordPath, Format: "mp4", Mode: d.RecordMode}}
+	}
+	video, audio := SplitRecordPaths(d.RecordPath)
+	return []OutputTarget{
+		{URL: video, Format: "mp4", Mode: "video"},
+		{URL: audio, Format: "mp4", Mode: "audio"},
+	}
+}
+
+// recordLabel names the recording file(s) for log output.
+func (d *StreamRenderer) recordLabel() string {
+	if d.RecordMode != RecordSplit {
+		return d.RecordPath
+	}
+	video, audio := SplitRecordPaths(d.RecordPath)
+	return video + " + " + audio
+}
+
 func (d *StreamRenderer) initSinglePipeline(hasStream, hasRecord bool) error {
 	var err error
 	anyOverlay := d.streamWithOverlay || d.recordWithOverlay
@@ -203,22 +240,20 @@ func (d *StreamRenderer) initSinglePipeline(hasStream, hasRecord bool) error {
 
 	if hasStream && hasRecord {
 		fmt.Printf("Streaming to: %s\n", d.Url)
-		fmt.Printf("Recording to: %s (mode: %s)\n", d.RecordPath, d.RecordMode)
+		fmt.Printf("Recording to: %s (mode: %s)\n", d.recordLabel(), d.RecordMode)
 
 		// Stream and recording show the same picture: encode once and mux the
 		// packets into both containers instead of running two encoders.
-		d.pipeline, err = NewMultiOutputPipeline([]OutputTarget{
-			{URL: d.Url, Format: "flv"},
-			{URL: d.RecordPath, Format: "mp4", Mode: d.RecordMode},
-		}, d.config, srcW, srcH)
+		targets := append([]OutputTarget{{URL: d.Url, Format: "flv"}}, d.recordTargets()...)
+		d.pipeline, err = NewMultiOutputPipeline(targets, d.config, srcW, srcH)
 		if err != nil {
 			return fmt.Errorf("failed to create stream/record pipeline: %w", err)
 		}
 		fmt.Println("Shared stream + record pipeline initialized")
 	} else if hasRecord {
-		fmt.Printf("Recording to: %s (mode: %s)\n", d.RecordPath, d.RecordMode)
+		fmt.Printf("Recording to: %s (mode: %s)\n", d.recordLabel(), d.RecordMode)
 
-		d.pipeline, err = NewOutputPipeline(d.RecordPath, "mp4", d.config, d.RecordMode, srcW, srcH)
+		d.pipeline, err = NewMultiOutputPipeline(d.recordTargets(), d.config, srcW, srcH)
 		if err != nil {
 			return fmt.Errorf("failed to create record pipeline: %w", err)
 		}
@@ -244,7 +279,7 @@ func (d *StreamRenderer) initDualPipeline() error {
 		return "without overlay"
 	}
 	fmt.Printf("Streaming to: %s (%s)\n", d.Url, overlayLabel(d.streamWithOverlay))
-	fmt.Printf("Recording to: %s (mode: %s, %s)\n", d.RecordPath, d.RecordMode, overlayLabel(d.recordWithOverlay))
+	fmt.Printf("Recording to: %s (mode: %s, %s)\n", d.recordLabel(), d.RecordMode, overlayLabel(d.recordWithOverlay))
 
 	var err error
 
@@ -254,7 +289,7 @@ func (d *StreamRenderer) initDualPipeline() error {
 	}
 	fmt.Println("Stream pipeline initialized")
 
-	d.recordPipeline, err = NewOutputPipeline(d.RecordPath, "mp4", d.config, d.RecordMode, outputW, outputH)
+	d.recordPipeline, err = NewMultiOutputPipeline(d.recordTargets(), d.config, outputW, outputH)
 	if err != nil {
 		d.pipeline.Close()
 		return fmt.Errorf("failed to create record pipeline: %w", err)

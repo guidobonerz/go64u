@@ -361,7 +361,7 @@ table(["Command", "Effect"], [
     ["`cd [path/disk image]`", "Changes the directory on the Ultimate."],
     ["`asc`", "Sound control: choose a device, play and stop its sound."],
     ["`stream`", "Casts to a platform. `--target` name from `StreamingTargets`, "
-     "`--record` also records (`audio`, `video`, `both`), `--no-overlay` leaves the "
+     "`--record` also records (`audio`, `video`, `both`, or `split` for separate video and audio files), `--no-overlay` leaves the "
      "overlay out (`stream`, `record`, `both`)."],
     ["`query`", "Searches the database; without options for disk images of the "
      "current year."],

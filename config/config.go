@@ -41,6 +41,8 @@ type Config struct {
 	ScreenshotFolder      string             `yaml:"ScreenshotFolder"`
 	DumpFolder            string             `yaml:"DumpFolder"`
 	RecordingFolder       string             `yaml:"RecordingFolder"`
+	// RecordSplit makes GUI recordings write video and audio to separate files.
+	RecordSplit bool `yaml:"RecordSplit"`
 	DownloadFolder        string             `yaml:"DownloadFolder"`
 	SelectedDevice        string             `yaml:"-"`
 	StreamingTargets      map[string]string  `yaml:"StreamingTargets"`
