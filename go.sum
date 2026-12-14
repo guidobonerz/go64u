@@ -20,8 +20,8 @@ github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 h1:DACJavvAHhabrF0
 github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0/go.mod h1:E/TSTwGwJL78qG/PmXZO1EjYhfJinVAhrmmHX6Z8B9k=
 github.com/guidobonerz/cmm v0.1.0 h1:8ARGG3YUBTqGkw+SsrM/Jo21hFcLVNKjcIuLy3zartc=
 github.com/guidobonerz/cmm v0.1.0/go.mod h1:O868JJsrfwuYkdBeAlOgmULAa3X1rcDW4RMDvGqwHNg=
-github.com/guidobonerz/drazui_go v0.0.0-20261213181009-15ee286fa7a2 h1:fyg7lFi4GnSsFOFwJWy266J58gw1CnMYNAVEgKw+MuM=
-github.com/guidobonerz/drazui_go v0.0.0-20261213181009-15ee286fa7a2/go.mod h1:uuEtIBsmQ0yaEbmFkvetVRUdlu0GpXs3EFjtaSDxaZ0=
+github.com/guidobonerz/drazui_go v0.0.0-20261214131128-a7dd9f5f8324 h1:lTDd1E5xbby0OPbBUj0hB/XwyGT7nZlwXxyJHJ8MGII=
+github.com/guidobonerz/drazui_go v0.0.0-20261214131128-a7dd9f5f8324/go.mod h1:uuEtIBsmQ0yaEbmFkvetVRUdlu0GpXs3EFjtaSDxaZ0=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/jfreymuth/pulse v0.1.3 h1:bc5TdxiB8E+2INnFjFWWgyfgXtz2IyNNNCX+Wt/ZD14=

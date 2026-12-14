@@ -4,6 +4,7 @@ Devices:
     Description: "Device Nme"
     IsDefault: true
     IpAddress: <ip of device>
+    UniqueId: "<id of device>" # optional: the network scan fills it in
     VideoPort: 11000
     AudioPort: 11001
     DebugPort: 11002
@@ -22,6 +23,7 @@ DumpFolder: <path to dump folder>
 ScreenshotFolder: <path to screenshot folder>
 RecordingFolder: <path to recording folder>
 RecordSplit: false # true: GUI recordings write video and audio to separate files
+DisableAutoScan: false # true: the GUI does not scan the network for Ultimate devices at startup
 Overlay:
   ImagePath: <path to 1920x1080 overlay PNG with transparent game area>
   GameX: 160

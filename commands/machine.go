@@ -172,12 +172,17 @@ func ToggleMenuCommand() *cobra.Command {
 		GroupID: "machine",
 		Args:    cobra.ExactArgs(0),
 		Run: func(cmd *cobra.Command, args []string) {
-			network.SendHttpRequest(&network.HttpConfig{
-				URL:    network.GetUrl("machine:menu_button"),
-				Method: http.MethodPut,
-			})
+			ToggleMenu()
 		},
 	}
+}
+
+// ToggleMenu enters or leaves the Ultimate menu of the selected device.
+func ToggleMenu() {
+	network.SendHttpRequest(&network.HttpConfig{
+		URL:    network.GetUrl("machine:menu_button"),
+		Method: http.MethodPut,
+	})
 }
 
 func WriteMemoryCommand() *cobra.Command {

@@ -8,7 +8,7 @@ require (
 	github.com/ebitengine/oto/v3 v3.5.1
 	github.com/fogleman/gg v1.3.0
 	github.com/guidobonerz/cmm v0.1.0
-	github.com/guidobonerz/drazui_go v0.0.0-20261213181009-15ee286fa7a2
+	github.com/guidobonerz/drazui_go v0.0.0-20261214131128-a7dd9f5f8324
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/mattn/go-sixel v0.0.14
 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646

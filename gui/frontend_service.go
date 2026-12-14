@@ -125,6 +125,9 @@ func KeyboardListener(kb *VirtualKeyboard, a *guiApp) func(KeyEvent) {
 	}
 }
 
+// maxDevices is the number of devices the device list has room for.
+const maxDevices = 64
+
 func BuildDeviceList() []deviceUI {
 	cfg := config.GetConfig()
 	names := make([]string, 0, len(cfg.Devices))
@@ -133,7 +136,9 @@ func BuildDeviceList() []deviceUI {
 	}
 	sort.Strings(names)
 
-	devices := make([]deviceUI, 0, len(names))
+	// Running streams keep pointers into this slice, so it must never be
+	// reallocated: reserve room for the devices a network scan adds later.
+	devices := make([]deviceUI, 0, max(len(names), maxDevices))
 	for _, name := range names {
 		dev := cfg.Devices[name]
 		devices = append(devices, deviceUI{

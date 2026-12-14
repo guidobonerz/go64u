@@ -58,9 +58,13 @@ code("""Devices:
     DebugPort: 11002
 ScreenshotFolder: C:/Users/me/Pictures/
 RecordingFolder: C:/Users/me/Videos/""")
-note("""Several Ultimate 64 need different ports: each device sends its
-picture and sound to its own. The folders end with a slash; the file name
-is appended as it is.""", "Caution")
+note("""Each Ultimate 64 needs its own ports: it sends its picture and
+sound there. If you leave the ports out, or two devices have the same,
+go64u assigns a free block at start. The folders end with a slash; the
+file name is appended as it is.""", "Caution")
+note("""You do not have to enter every device by hand: go64u searches the
+local network for Ultimate devices at start and adds the ones it finds to
+the file (see Finding devices in chapter 3).""", "Note")
 h2("Starting")
 code("""go64u                       # the monitor window
 go64u --terminal            # the terminal mode
@@ -93,6 +97,53 @@ p("""The devices are checked every 5 seconds. The arrow above the cards
 folds the sidebar to a narrow strip and unfolds it again. With only **one**
 device there is no sidebar, and its monitor fills the window.""")
 
+h3("Renaming a device")
+p("""The name lights up while the mouse is over a card. A **double click**
+on the card makes it editable, with the whole name selected, so that
+typing replaces it.""")
+table(["Input", "Effect"], [
+    ["Arrow keys, Home, End", "Move the cursor; with Ctrl by word."],
+    ["Shift with these keys", "Extends the selection."],
+    ["Mouse", "A click places the cursor, dragging selects, Shift+click extends the "
+     "selection, a double click selects a word."],
+    ["Ctrl+A", "Selects everything."],
+    ["Ctrl+C, Ctrl+X, Ctrl+V", "Copy, cut and paste through the system clipboard "
+     "(macOS: Cmd)."],
+    ["Backspace, Delete", "Delete the selection or one character; with Ctrl a word."],
+    ["Enter, or a click elsewhere", "Saves the name."],
+    ["Esc", "Cancels."],
+], [0.34, 0.66])
+p("""The name is saved as the device's `Description` in the configuration
+file and also appears in its test card. The key of the device, which
+`--device` uses, stays the same.""")
+
+h2("Finding devices")
+p("""go64u finds the Ultimate devices on the local network by itself. The
+search runs in the background at every start of the monitor window, again
+with the **Scan** button in the toolbar, and as the command `go64u scan`.""")
+table(["Found device", "What happens"], [
+    ["Not configured yet", "It is added to `Devices` in the configuration file, with "
+     "its host name as key and name, its address, its id and ports of its own. Its "
+     "card and monitor appear at once."],
+    ["Known by its id, new address", "The `IpAddress` of its entry is updated — for "
+     "instance after the router has given it another address."],
+    ["Known by its address, no id yet", "Its id is added to the entry as `UniqueId`."],
+], [0.34, 0.66])
+bullets(
+    "The search covers the 254 addresses around each private IPv4 address of the "
+    "computer (a /24). Larger networks are not searched completely.",
+    "Each device gets its own block of ten ports: `11000`, `21000` … `61000`, then "
+    "`11010`, `21010` …; picture, sound and debug are block +0, +1 and +2.",
+    "Before every change the configuration file is copied to `.go64u.yaml.bak`. The "
+    "rest of the file, comments included, stays as it is.",
+    "`DisableAutoScan: true` turns the search at start off; the button and the "
+    "command still work.",
+)
+note("""A device is recognised by the id it reports itself. Older firmware
+reports none; such devices are recognised by their address only and are
+added a second time when the address changes. Devices with a network
+password are only found if `Password` in the configuration matches.""", "Note")
+
 h2("The toolbar")
 p("""The buttons act on the selected device. While it cannot be reached
 they are grey and do nothing; the hint line still explains them.""")
@@ -115,6 +166,11 @@ table(["Button", "Function"], [
     ["Cameras", "A list of the configured USB cameras to switch on and off."],
     ["CRT", "Steps through the monitor's picture effect: off, lite, CRT, TV (chapter 5)."],
     ["Expand", "Shows only the monitor of the selected device, at full size."],
+    ["Scan", "Searches the local network for Ultimate devices and adds new ones (see "
+     "Finding devices). Green while the search runs; works without a selected device "
+     "being reachable."],
+    ["Menu", "Opens and closes the menu of the Ultimate, like the menu button on the "
+     "device."],
     ["Reset", "Resets the machine."],
     ["Power off", "Shuts the Ultimate 64 down; a running recording or cast is ended "
      "first."],
@@ -127,6 +183,8 @@ bullets(
     "panel shows a **test card** with the device name.",
     "The picture has the resolution of the Ultimate 64, 384 × 272 pixels, and is "
     "enlarged without smoothing.",
+    "The monitors always end above the hint line: if the window is too low they "
+    "shrink, keeping their shape.",
     "`HiresMode: true` averages each pair of fields, which steadies interlaced pictures.",
 )
 
@@ -229,6 +287,9 @@ bullets(
     "**Record** writes `stream_<date>_<time>.mp4` to the `RecordingFolder`, with "
     "picture and sound. If picture or sound is turned off, only the other part is "
     "recorded.",
+    "With `RecordSplit: true` in the configuration a recording of picture and sound "
+    "writes two files instead, `…_video.mp4` and `…_audio.m4a`. Both share one "
+    "timeline, so they fit again when laid at the same start in an editing program.",
 )
 h2("Casting")
 p("""Cast sends to the target `twitch` of `StreamingTargets`. The source
@@ -276,9 +337,13 @@ table(["Field", "Values", "Meaning"], [
      "`true` means `crt`."],
     ["`HiresMode`", "`true`, `false`", "Averages each pair of fields (interlace)."],
     ["`SoundAnalyzer`", "`wave`, `spectrum`", "Sound display at start. Default `wave`."],
-    ["`IpAddress`", "address", "IP address of the Ultimate 64."],
+    ["`IpAddress`", "address", "IP address of the Ultimate 64. The search updates it "
+     "when a device known by its `UniqueId` has a new one."],
+    ["`UniqueId`", "text", "The id the device reports. Entered by the search; lets it "
+     "recognise the device under a new address."],
     ["`VideoPort`, `AudioPort`, `DebugPort`", "number", "The ports the device sends to; "
-     "different for each device."],
+     "different for each device. Left out or used twice, they are replaced by a free "
+     "block at start."],
 ], [0.3, 0.24, 0.46])
 h2("General settings")
 table(["Field", "Meaning"], [
@@ -287,6 +352,11 @@ table(["Field", "Meaning"], [
     ["`StreamingTargets`", "Name and RTMP address per platform, e.g. "
      "`twitch: rtmp://live.twitch.tv/app/<key>`."],
     ["`VirtualKeyboardActive`", "`true` shows the virtual keyboard right at start."],
+    ["`RecordSplit`", "`true`: the record button writes picture and sound to two "
+     "files (chapter 6)."],
+    ["`DisableAutoScan`", "`true`: no search for devices at the start of the monitor "
+     "window (chapter 3)."],
+    ["`Password`", "The network password of the Ultimate, if one is set there."],
     ["`LogLevel`", "Verbosity of the FFmpeg messages; `debug` also prints the "
      "monitor's measurements."],
     ["`ResourceUrl`, `DatabaseClient`", "The database for the `query` command."],
@@ -318,6 +388,9 @@ table(["Command", "Effect"], [
     ["`devices`", "Shows the configured devices."],
     ["`info`", "Shows information about the device."],
     ["`online`", "Checks whether the device answers."],
+    ["`scan`", "Searches the local network for Ultimate devices and lists them as "
+     "`[NEW]` (added, with its ports), `[MOVED]` (address updated) or `[KNOWN]` "
+     "(chapter 3)."],
     ["`reset`", "Resets the machine; the settings stay."],
     ["`reboot`", "Reboots: sets the cartridge up again and resets."],
     ["`pause`, `resume`", "Halts and resumes the CPU."],
@@ -393,7 +466,12 @@ table(["What you see", "What to do"], [
      "on and in the same network."],
     ["Test card instead of the live picture although the device is green.", "Press "
      "play and check that the picture (the eye) is on. With several devices the ports "
-     "must differ."],
+     "must differ; go64u corrects double ones at start and says so in the console."],
+    ["A device is missing from the cards.", "Press Scan. It must be switched on and in "
+     "the same network; with a network password, `Password` must match."],
+    ["A device appears twice after its address changed.", "Its firmware reports no id, "
+     "or the first entry has no `UniqueId` yet. Remove the entry with the old address "
+     "from the configuration file."],
     ["No sound.", "Only the selected device is heard. Check that the sound button is "
      "on and which output device the computer is using."],
     ["The keyboard cannot be shown.", "It is only available while a device can be "

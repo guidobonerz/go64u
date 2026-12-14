@@ -63,27 +63,64 @@ The layout consists of three areas:
 |--------|----------|
 | Play/Stop | Start/Stop all streams for the selected device |
 | Pause | Pause the U64 (DMA line low) |
+| Keyboard | Show/Hide the virtual keyboard |
 | Audio | Enable/Disable audio monitoring with playback |
 | Video | Enable/Disable video monitoring |
 | Snapshot | Save a screenshot as PNG to the configured folder |
-| Record | Start/Stop MP4 recording (video + audio) |
+| Record | Start/Stop MP4 recording (video + audio; two separate files with `RecordSplit: true`) |
 | Cast | Start/Stop streaming to a platform (e.g. Twitch) |
 | Overlay | Enable/Disable the stream overlay |
 | CRT | Cycle the monitor's CRT effect: off / lite (light scanlines) / CRT (scanlines + phosphor glow) / TV (shadow mask, bloom, curved glass, vignette). Cast and recording use the CRT effect in every mode but off |
 | Expand | Expand the selected monitor to full size (toggle) |
+| Scan | Scan the local network for Ultimate devices and add new ones to the device list (see [Device Discovery](#device-discovery-autoscan)). Not tied to the selected device |
+| Menu | Open/Close the Ultimate menu of the U64 (same as its menu button or `togglemenu`) |
 | Reset | Send a reset to the U64 |
 | Power Off | Shut down the U64 |
 
 ### Device Cards
 
-Each configured device is displayed as a card with rounded corners. The card shows:
+Each configured device is displayed as a card. The card shows:
 
-- Device name and description
+- The device's description (its display name)
 - Online status indicator (green = online, red = offline, gray = unchecked)
+
+Clicking a card selects the device. The name lights up while the mouse is over the card; a **double click** makes it editable:
+
+- The whole name is selected, so typing replaces it
+- Cursor: arrow keys, Home/End, by word with Ctrl+arrow; a click places it
+- Selection: Shift+arrows/Home/End, dragging with the mouse, Shift+click, double click on a word, Ctrl+A
+- Clipboard: Ctrl+C, Ctrl+X, Ctrl+V (Cmd on macOS)
+- **Enter** or a click elsewhere saves, **Esc** cancels
+
+The new name is written to the device's `Description` in the config file (the previous file is kept as `.go64u.yaml.bak`); the device's key, used for `--device`, does not change.
 
 The online check runs automatically every 5 seconds in the background. When a device transitions to online and has `IfOnlineAutostart` set, its streams start automatically.
 
 When only **one device** is configured, the device-card column is hidden and that device's monitor is shown expanded by default.
+
+### Device Discovery (Autoscan)
+
+go64u can find the Ultimate devices on the local network itself. The scan runs
+
+- in the GUI at every start, in the background (turn it off with `DisableAutoScan: true`),
+- in the GUI from the **Scan** button in the toolbar,
+- on the command line with `go64u scan`.
+
+It asks every host of the local network for the Ultimate's REST API (`/v1/version`, then `/v1/info` for name, product and unique id). Scanned is the /24 around each private IPv4 address of the computer; larger networks are not searched completely. If a network `Password` is configured it is sent along; devices that expect another password are not found.
+
+What happens with a device that was found:
+
+| Case | Result |
+|------|--------|
+| Its unique id is configured, but with another IP address (e.g. a new DHCP lease) | The `IpAddress` of the existing entry is updated |
+| Its IP address is configured, without a unique id | The id is added to the entry as `UniqueId` |
+| Neither is configured | It is added to `Devices`: the key is its host name (or `U64_<ip>`), with `Description`, `IpAddress`, `UniqueId` and its own stream ports. In the GUI its card and monitor appear at once |
+
+Devices on firmware without `/v1/info` report no unique id and are matched by IP address only.
+
+**Stream ports.** Every device gets its own block of ten UDP ports so that two devices never try to bind the same port: `11000`, `21000`, ... `61000`, then `11010`, `21010`, ...; video, audio and debug are block +0, +1 and +2. Ports you have set yourself are kept. Devices in the config file without ports, or with ports another device already uses, also get a free block at start; that correction is not written to the file.
+
+**Config file.** Changes are made in place: a new device is appended to the `Devices` section, a changed address or id replaces only its own line, comments and layout stay. The file as it was before the last change is kept next to it as `.go64u.yaml.bak`.
 
 ### Video Monitor
 
@@ -93,6 +130,7 @@ When only **one device** is configured, the device-card column is hidden and tha
 - Native resolution: 384x272 pixels (Ultimate64)
 - Scaling with rounded corners
 - Optional CRT scanline effect with phosphor bloom (per-device, default from `CrtMode`: `off`, `lite`, `crt` or `tv`)
+- The grid always ends above the footer line: if the window is too low for full-width panels they shrink, keeping their aspect ratio
 - Optional Hires (interlace) mode: merges each even/odd field pair by per-pixel color averaging (per-device `HiresMode` flag)
 
 ### Audio Analyzer
@@ -114,7 +152,8 @@ On Windows, files can be dragged and dropped onto a device monitor. The file is 
 
 ### Recording & Streaming
 
-- **Recording**: Saves as MP4 to the configured `RecordingFolder`
+- **Recording**: Saves `stream_<date>_<time>.mp4` to the configured `RecordingFolder`. If video or audio monitoring is off, only the other part is recorded
+- **Separate files**: With `RecordSplit: true` a recording of video and audio writes two files that share one timeline, `stream_<date>_<time>_video.mp4` (H.264) and `stream_<date>_<time>_audio.m4a` (AAC), ready for editing. On the command line this is `stream --record split`
 - **Casting**: Streams live to configured platforms (e.g. Twitch) via the `StreamingTargets` configuration
 - Both use the `StreamRenderer` for video encoding, audio mixing, and optional overlay + USB camera compositing
 
@@ -183,7 +222,8 @@ Devices:
     HiresMode: false         # merge interlaced field pairs (per-pixel average)
     SoundAnalyzer: spectrum  # initial audio analyzer: "wave" (default) or "spectrum"
     IpAddress: <ip of device>
-    VideoPort: 11000
+    UniqueId: "2C9B96"       # optional: the id the device reports; the network scan fills it in
+    VideoPort: 11000         # optional: without ports the device gets a free port block
     AudioPort: 11001
     DebugPort: 11002
   DEVICE_NAME2:
@@ -202,6 +242,7 @@ DumpFolder: <path to dump folder>
 ScreenshotFolder: <path to screenshot folder>
 RecordingFolder: <path to recording folder>
 RecordSplit: false # true: GUI recordings write video and audio to separate files
+DisableAutoScan: false # true: the GUI does not scan the network for Ultimate devices at startup
 Overlay:
   ImagePath: <path to 1920x1080 overlay PNG with transparent stream area>
   X: 160
@@ -229,7 +270,9 @@ Cameras:
     InputFormat: mjpeg
 ```
 
-> **Note:** If you have more than one Ultimate64 board, you have to choose different ports for each board.
+> **Note:** Every Ultimate64 board needs its own ports. Devices added by the network scan get a free port block; ports that are missing or used twice in the file are replaced by a free block at start (see [Device Discovery](#device-discovery-autoscan)).
+
+> **Note:** `Devices` does not have to list every board: boards found on the local network are added automatically.
 
 > **Note:** Since version 0.6+, a separate installation of ffmpeg is no longer needed
 
@@ -371,6 +414,15 @@ Show device info.
 
 ### `online`
 Check if the selected device is online (responds to HTTP requests).
+
+### `scan`
+Scan the local network for Ultimate devices and bring the device list and the config file up to date. See [Device Discovery (Autoscan)](#device-discovery-autoscan) for what is scanned and how devices are matched. Each device found is listed as:
+
+| Status | Meaning |
+|--------|---------|
+| `[NEW]` | Not configured yet: added to the `Devices` section with its own stream port block |
+| `[MOVED]` | Known by its `UniqueId` but found under another IP address: the `IpAddress` of its entry was updated |
+| `[KNOWN]` | Already configured |
 
 ---
 

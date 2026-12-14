@@ -60,6 +60,8 @@ var (
 	iconExpandExit    = drazui.NewIcon(icons.NavigationFullscreenExit)
 	iconSidebarFold   = drazui.NewIcon(icons.NavigationChevronLeft)
 	iconSidebarUnfold = drazui.NewIcon(icons.NavigationChevronRight)
+	iconScan          = drazui.NewIcon(icons.ActionSearch)
+	iconMenu          = drazui.NewIcon(icons.NavigationMenu)
 )
 
 // Layout metrics, in logical units.
@@ -75,9 +77,16 @@ const (
 	viewKbRows   = 7
 )
 
+// doubleClickTime is the longest pause between the two clicks of a double
+// click.
+const doubleClickTime = 400 * time.Millisecond
+
 func Run() {
 	a := newApp()
 	go a.onlineCheckLoop()
+	if !config.GetConfig().DisableAutoScan {
+		a.startScan()
+	}
 
 	// Redraw the camera thumbnails when active cameras produce new frames.
 	streams.SetCameraFrameCallback(func() { a.window.Invalidate() })
@@ -110,7 +119,7 @@ func computeTargetSize(kb *VirtualKeyboard, deviceCount, monitorPanels int, keyb
 	w = max(2*viewInset+leftW+rightW, defaultW)
 
 	// inset, toolbar, gap, [monitors], [keyboard], gap, separator, gap, footer, inset
-	h = 2*viewInset + viewToolbarH + viewGap + 6 + 1 + 4 + viewFooterH
+	h = 2*viewInset + viewToolbarH + viewGap + viewGap + 1 + 4 + viewFooterH
 	if monitorPanels > 0 {
 		cols, rows := monitorGrid(monitorPanels)
 		cellW := (rightW - float32(cols-1)*viewGap) / float32(cols)
@@ -143,10 +152,15 @@ func (a *guiApp) syncWindowSize() {
 // frame builds the whole UI; it runs on the main thread for every frame.
 func (a *guiApp) frame(ui *drazui.Ui) {
 	a.now = time.Now()
+	a.adoptFoundDevices()
 	a.syncWindowSize()
 
-	for _, k := range ui.Input.Keys {
-		a.keyboard.HandlePhysicalKey(k)
+	// While a device is being renamed the keyboard types its name (see
+	// viewCards) instead of going to the C64.
+	if !a.renaming {
+		for _, k := range ui.Input.Keys {
+			a.keyboard.HandlePhysicalKey(k)
+		}
 	}
 	a.dropHits = a.dropHits[:0]
 
@@ -157,7 +171,7 @@ func (a *guiApp) frame(ui *drazui.Ui) {
 	footer := root.CutBottom(viewFooterH)
 	root.CutBottom(4)
 	separator := root.CutBottom(1)
-	root.CutBottom(6)
+	root.CutBottom(viewGap)
 
 	a.hint = ""
 	a.viewToolbar(ui, toolbar)
@@ -274,6 +288,10 @@ func (a *guiApp) viewToolbar(ui *drazui.Ui, r drazui.Rect) {
 	powerBox := r.CutRight(28)
 	r.CutRight(6)
 	resetBox := r.CutRight(28)
+	r.CutRight(6)
+	menuBox := r.CutRight(28)
+	r.CutRight(10)
+	scanBox := r.CutRight(28)
 	r.CutRight(10)
 
 	ic, col := iconPlay, colorActive
@@ -388,6 +406,19 @@ func (a *guiApp) viewToolbar(ui *drazui.Ui, r drazui.Rect) {
 		a.expanded = !a.expanded
 	}
 
+	// Not tied to the selected device. Green while a scan is running; a click
+	// then does nothing (startScan ignores it).
+	scanning := a.scanning.Load()
+	scanHover := colorHoverWhite
+	if scanning {
+		scanHover = colorActive
+	}
+	if a.tool(ui, "scan", scanBox, iconScan, true, actionColor(scanning), scanHover, "Scan the local network for Ultimate devices").Clicked {
+		a.startScan()
+	}
+	if a.tool(ui, "menu", menuBox, iconMenu, enabled, colorInactive, colorHoverWhite, "Toggle the Ultimate menu").Clicked {
+		go commands.ToggleMenu()
+	}
 	if a.tool(ui, "reset", resetBox, iconReset, enabled, colorInactive, colorHoverWhite, "Reset the machine").Clicked {
 		commands.Reset()
 	}
@@ -531,15 +562,25 @@ func (a *guiApp) viewCards(ui *drazui.Ui, r drazui.Rect) {
 		r.CutTop(viewGap)
 
 		ui.PushID(i)
-		if ui.Interact(ui.ID("card"), card).Clicked {
+		resp := ui.Interact(ui.ID("card"), card)
+		if resp.Clicked {
 			a.selectedIdx = i
 			config.GetConfig().SelectedDevice = dev.name
+			if !a.renaming && a.lastCardIdx == i && a.now.Sub(a.lastCardClick) < doubleClickTime {
+				a.startRename(i)
+			}
+			a.lastCardClick, a.lastCardIdx = a.now, i
 		}
 		ui.PopID()
+		editing := a.renaming && a.renameIdx == i
 
 		border := colorSeparator
 		if a.selectedIdx == i {
 			border = colorInactive
+		}
+		if editing {
+			border = colorActive
+			a.hint = "Rename device: Enter or a click elsewhere saves, Esc cancels"
 		}
 		panel(ui, card, border)
 		card = card.Inset(viewInset)
@@ -554,7 +595,27 @@ func (a *guiApp) viewCards(ui *drazui.Ui, r drazui.Rect) {
 		}
 		a.mu.RUnlock()
 		ui.Fill(card.CutRight(10).Centered(10, 10), online)
-		ui.TextIn(card, drazui.Left, nil, 18, dev.description, colorText)
+		card.CutRight(6)
+		// The name is lit up under the mouse (a double click edits it) and
+		// while it is being edited.
+		if resp.Hovered || editing {
+			ui.Fill(card, colorButtonBg)
+		}
+		if resp.Hovered && !editing {
+			a.hint = "Double-click to rename the device"
+		}
+		card.CutLeft(4)
+		if editing {
+			// Enter or a click elsewhere keeps the new name, Escape drops it.
+			switch resp := ui.EditText("rename", card, a.renameEdit, nil, 18, colorText); {
+			case resp.Cancelled:
+				a.finishRename(false)
+			case resp.Submitted, resp.Blurred:
+				a.finishRename(true)
+			}
+		} else {
+			ui.TextIn(card, drazui.Left, nil, 18, dev.description, colorText)
+		}
 	}
 
 	for _, name := range streams.CameraNames() {
@@ -769,7 +830,22 @@ func (a *guiApp) viewMonitors(ui *drazui.Ui, area *drazui.Rect) {
 	}
 	cellW := (totalW - float32(cols-1)*viewGap) / float32(cols)
 	cellH := cellW * imaging.HEIGHT / imaging.WIDTH
+
+	// The grid must end above the footer line (and the keyboard): when the
+	// window is too low for full-width panels, shrink them to the height that
+	// is there, keeping their aspect ratio, and center the grid.
+	availH := area.H
+	if a.keyboardShown() {
+		availH -= viewGap + viewKbRows*viewKbUnit
+	}
+	gridX := area.X
+	if maxCellH := (availH - float32(rows-1)*viewGap) / float32(rows); cellH > maxCellH {
+		cellH = max(maxCellH, 0)
+		cellW = cellH * imaging.WIDTH / imaging.HEIGHT
+		gridX += max(area.W-(float32(cols)*cellW+float32(cols-1)*viewGap), 0) / 2
+	}
 	grid := area.CutTop(float32(rows)*cellH + float32(rows-1)*viewGap)
+	grid.X = gridX
 
 	for n, p := range panels {
 		dev := &a.devices[p.idx]

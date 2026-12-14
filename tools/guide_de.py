@@ -58,9 +58,13 @@ code("""Devices:
     DebugPort: 11002
 ScreenshotFolder: C:/Users/ich/Pictures/
 RecordingFolder: C:/Users/ich/Videos/""")
-note("""Mehrere Ultimate 64 brauchen verschiedene Ports: jedes Gerät sendet
-Bild und Ton an seine eigenen. Die Ordner enden mit einem Schrägstrich;
-der Dateiname wird direkt angehängt.""", "Achtung")
+note("""Jeder Ultimate 64 braucht eigene Ports: dorthin sendet er Bild und
+Ton. Fehlen die Ports oder haben zwei Geräte dieselben, vergibt go64u beim
+Start einen freien Block. Die Ordner enden mit einem Schrägstrich; der
+Dateiname wird direkt angehängt.""", "Achtung")
+note("""Sie müssen nicht jedes Gerät von Hand eintragen: go64u sucht beim
+Start im lokalen Netz nach Ultimate-Geräten und trägt gefundene in die
+Datei ein (siehe Geräte finden in Kapitel 3).""", "Hinweis")
 h2("Starten")
 code("""go64u                       # das Monitorfenster
 go64u --terminal            # der Terminal-Modus
@@ -94,6 +98,55 @@ Karten klappt die Seitenleiste zu einem schmalen Streifen ein und wieder
 aus. Ist nur **ein** Gerät eingerichtet, entfällt die Seitenleiste, und
 sein Monitor füllt das Fenster.""")
 
+h3("Ein Gerät umbenennen")
+p("""Der Name wird heller hinterlegt, solange die Maus über einer Karte
+steht. Ein **Doppelklick** auf die Karte macht ihn editierbar; der ganze
+Name ist dabei markiert, sodass Tippen ihn ersetzt.""")
+table(["Eingabe", "Wirkung"], [
+    ["Pfeiltasten, Pos1, Ende", "Bewegen den Cursor; mit Strg wortweise."],
+    ["Umschalt mit diesen Tasten", "Erweitert die Auswahl."],
+    ["Maus", "Ein Klick setzt den Cursor, Ziehen markiert, Umschalt+Klick erweitert "
+     "die Auswahl, ein Doppelklick markiert ein Wort."],
+    ["Strg+A", "Markiert alles."],
+    ["Strg+C, Strg+X, Strg+V", "Kopieren, Ausschneiden und Einfügen über die "
+     "Zwischenablage des Systems (macOS: Befehl)."],
+    ["Rücktaste, Entf", "Löschen die Auswahl oder ein Zeichen; mit Strg ein Wort."],
+    ["Eingabe oder ein Klick woandershin", "Speichert den Namen."],
+    ["Esc", "Bricht ab."],
+], [0.34, 0.66])
+p("""Der Name wird als `Description` des Geräts in der Konfigurationsdatei
+gespeichert und erscheint auch in seinem Testbild. Der Schlüssel des
+Geräts, den `--device` benutzt, bleibt gleich.""")
+
+h2("Geräte finden")
+p("""go64u findet die Ultimate-Geräte im lokalen Netz selbst. Die Suche
+läuft bei jedem Start des Monitorfensters im Hintergrund, erneut mit dem
+Knopf **Suchen** in der Werkzeugleiste und als Befehl `go64u scan`.""")
+table(["Gefundenes Gerät", "Was geschieht"], [
+    ["Noch nicht eingerichtet", "Es wird unter `Devices` in die Konfigurationsdatei "
+     "eingetragen, mit seinem Hostnamen als Schlüssel und Name, seiner Adresse, "
+     "seiner Kennung und eigenen Ports. Karte und Monitor erscheinen sofort."],
+    ["An der Kennung bekannt, neue Adresse", "Die `IpAddress` seines Eintrags wird "
+     "aktualisiert — etwa nachdem der Router ihm eine andere Adresse gegeben hat."],
+    ["An der Adresse bekannt, noch ohne Kennung", "Seine Kennung wird als `UniqueId` "
+     "im Eintrag ergänzt."],
+], [0.34, 0.66])
+bullets(
+    "Durchsucht werden die 254 Adressen um jede private IPv4-Adresse des Rechners "
+    "(ein /24). Größere Netze werden nicht vollständig durchsucht.",
+    "Jedes Gerät bekommt einen eigenen Block von zehn Ports: `11000`, `21000` … "
+    "`61000`, danach `11010`, `21010` …; Bild, Ton und Debug sind Block +0, +1 und +2.",
+    "Vor jeder Änderung wird die Konfigurationsdatei nach `.go64u.yaml.bak` kopiert. "
+    "Der Rest der Datei bleibt samt Kommentaren, wie er ist.",
+    "`DisableAutoScan: true` schaltet die Suche beim Start ab; Knopf und Befehl "
+    "funktionieren weiter.",
+)
+note("""Ein Gerät wird an der Kennung erkannt, die es selbst meldet. Ältere
+Firmware meldet keine; solche Geräte werden nur an der Adresse erkannt und
+bei geänderter Adresse ein zweites Mal eingetragen. Geräte mit
+Netzwerk-Passwort werden nur gefunden, wenn `Password` in der Konfiguration
+passt.""", "Hinweis")
+
 h2("Die Werkzeugleiste")
 p("""Die Knöpfe wirken auf das ausgewählte Gerät. Solange es nicht
 erreichbar ist, sind sie grau und reagieren nicht; die Hinweiszeile erklärt
@@ -118,6 +171,11 @@ table(["Knopf", "Funktion"], [
     ["Kameras", "Eine Liste der eingerichteten USB-Kameras zum An- und Abwählen."],
     ["CRT", "Schaltet den Bildeffekt des Monitors weiter: aus, lite, CRT, TV (Kapitel 5)."],
     ["Vergrößern", "Zeigt nur den Monitor des ausgewählten Geräts, in voller Größe."],
+    ["Suchen", "Sucht im lokalen Netz nach Ultimate-Geräten und trägt neue ein (siehe "
+     "Geräte finden). Grün, solange die Suche läuft; funktioniert auch, wenn das "
+     "ausgewählte Gerät nicht erreichbar ist."],
+    ["Menü", "Öffnet und schließt das Menü des Ultimate, wie der Menü-Taster am "
+     "Gerät."],
     ["Reset", "Setzt die Maschine zurück."],
     ["Ausschalten", "Schaltet den Ultimate 64 aus; laufende Aufnahmen und "
      "Übertragungen werden vorher beendet."],
@@ -130,6 +188,8 @@ bullets(
     "Feld ein **Testbild** mit dem Gerätenamen.",
     "Das Bild hat die Auflösung des Ultimate 64, 384 × 272 Punkte, und wird ohne "
     "Weichzeichnen vergrößert.",
+    "Die Monitore enden immer über der Hinweiszeile: ist das Fenster zu niedrig, "
+    "werden sie kleiner und behalten ihre Form.",
     "`HiresMode: true` mittelt je zwei Halbbilder; das beruhigt Interlace-Bilder.",
 )
 
@@ -236,6 +296,10 @@ bullets(
     "**Aufnahme** schreibt `stream_<Datum>_<Zeit>.mp4` in den `RecordingFolder`, mit "
     "Bild und Ton. Ist das Bild oder der Ton abgeschaltet, wird nur der andere Teil "
     "aufgenommen.",
+    "Mit `RecordSplit: true` in der Konfiguration schreibt eine Aufnahme von Bild und "
+    "Ton stattdessen zwei Dateien, `…_video.mp4` und `…_audio.m4a`. Beide teilen sich "
+    "eine Zeitachse und passen im Schnittprogramm wieder zusammen, wenn sie am selben "
+    "Startpunkt liegen.",
 )
 h2("Streaming")
 p("""Cast überträgt an das Ziel `twitch` aus `StreamingTargets`. Der Knopf
@@ -285,9 +349,13 @@ table(["Feld", "Werte", "Bedeutung"], [
      "`true` bedeutet `crt`."],
     ["`HiresMode`", "`true`, `false`", "Mittelt je zwei Halbbilder (Interlace)."],
     ["`SoundAnalyzer`", "`wave`, `spectrum`", "Tonanzeige beim Start. Standard `wave`."],
-    ["`IpAddress`", "Adresse", "IP-Adresse des Ultimate 64."],
+    ["`IpAddress`", "Adresse", "IP-Adresse des Ultimate 64. Die Suche aktualisiert "
+     "sie, wenn ein an seiner `UniqueId` bekanntes Gerät eine neue hat."],
+    ["`UniqueId`", "Text", "Die Kennung, die das Gerät meldet. Von der Suche "
+     "eingetragen; an ihr erkennt sie das Gerät unter neuer Adresse wieder."],
     ["`VideoPort`, `AudioPort`, `DebugPort`", "Zahl", "Die Ports, an die das Gerät "
-     "sendet; je Gerät verschieden."],
+     "sendet; je Gerät verschieden. Fehlen sie oder sind sie doppelt vergeben, "
+     "ersetzt go64u sie beim Start durch einen freien Block."],
 ], [0.3, 0.24, 0.46])
 h2("Allgemeine Einstellungen")
 table(["Feld", "Bedeutung"], [
@@ -296,6 +364,11 @@ table(["Feld", "Bedeutung"], [
     ["`StreamingTargets`", "Name und RTMP-Adresse je Plattform, etwa "
      "`twitch: rtmp://live.twitch.tv/app/<Schlüssel>`."],
     ["`VirtualKeyboardActive`", "`true` zeigt die virtuelle Tastatur gleich beim Start."],
+    ["`RecordSplit`", "`true`: der Aufnahme-Knopf schreibt Bild und Ton in zwei "
+     "Dateien (Kapitel 6)."],
+    ["`DisableAutoScan`", "`true`: keine Gerätesuche beim Start des Monitorfensters "
+     "(Kapitel 3)."],
+    ["`Password`", "Das Netzwerk-Passwort des Ultimate, falls dort eines gesetzt ist."],
     ["`LogLevel`", "Ausführlichkeit der FFmpeg-Meldungen; `debug` gibt zusätzlich "
      "Messwerte des Monitors aus."],
     ["`ResourceUrl`, `DatabaseClient`", "Die Datenbank für den Befehl `query`."],
@@ -327,6 +400,9 @@ table(["Befehl", "Wirkung"], [
     ["`devices`", "Zeigt die eingerichteten Geräte."],
     ["`info`", "Zeigt Angaben zum Gerät."],
     ["`online`", "Prüft, ob das Gerät antwortet."],
+    ["`scan`", "Sucht im lokalen Netz nach Ultimate-Geräten und listet sie als "
+     "`[NEW]` (eingetragen, mit seinen Ports), `[MOVED]` (Adresse aktualisiert) oder "
+     "`[KNOWN]` (Kapitel 3)."],
     ["`reset`", "Setzt die Maschine zurück; die Einstellungen bleiben."],
     ["`reboot`", "Startet neu: richtet das Modul neu ein und setzt zurück."],
     ["`pause`, `resume`", "Hält die CPU an und setzt sie fort."],
@@ -403,7 +479,13 @@ table(["Beobachtung", "Abhilfe"], [
      "und im selben Netz sein."],
     ["Testbild statt Live-Bild, obwohl das Gerät grün ist.", "Play drücken und prüfen, "
      "ob Bild (das Auge) eingeschaltet ist. Bei mehreren Geräten müssen die Ports "
-     "verschieden sein."],
+     "verschieden sein; doppelte korrigiert go64u beim Start und meldet es in der "
+     "Konsole."],
+    ["Ein Gerät fehlt bei den Karten.", "Suchen drücken. Es muss eingeschaltet und im "
+     "selben Netz sein; mit Netzwerk-Passwort muss `Password` passen."],
+    ["Ein Gerät erscheint nach einem Adresswechsel doppelt.", "Seine Firmware meldet "
+     "keine Kennung, oder der erste Eintrag hat noch keine `UniqueId`. Den Eintrag "
+     "mit der alten Adresse aus der Konfigurationsdatei entfernen."],
     ["Kein Ton.", "Zu hören ist nur das ausgewählte Gerät. Prüfen, ob der Ton-Knopf "
      "eingeschaltet ist und welches Ausgabegerät der Rechner gerade benutzt."],
     ["Die Tastatur lässt sich nicht einblenden.", "Sie ist nur wählbar, solange ein "

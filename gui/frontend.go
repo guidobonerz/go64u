@@ -53,6 +53,16 @@ type guiApp struct {
 	cameraTex      map[string]*drazui.Image // per-camera thumbnail textures
 
 	monStats monitorStats
+
+	// Renaming a device on its card (UI thread only).
+	renaming      bool
+	renameIdx     int              // device being renamed
+	renameEdit    *drazui.TextEdit // editor of its name
+	lastCardClick time.Time // for the double click that starts renaming
+	lastCardIdx   int
+
+	scanning     atomic.Bool // a network scan is running
+	foundDevices []string    // devices added by a scan, not yet in devices (guarded by mu)
 }
 
 // monitorPanelsLocked returns the device indices shown in the monitor grid.
@@ -345,13 +355,8 @@ func newApp() *guiApp {
 	}
 
 	devices := BuildDeviceList()
-	hasOverlay := config.GetConfig().Overlay.ImagePath != ""
 	for i := range devices {
-		devices[i].audioMonitor = true
-		devices[i].videoMonitor = true
-		devices[i].overlayOn = hasOverlay
-		devices[i].setCrtMode(parseCrtMode(devices[i].device.CrtMode))
-		devices[i].spectrumMode = devices[i].device.SoundAnalyzer == "spectrum"
+		devices[i].initDefaults()
 	}
 
 	kb, err := NewVirtualKeyboard(nil)
@@ -440,6 +445,126 @@ func (a *guiApp) isSelected(idx int) bool {
 	return a.selectedIdx == idx
 }
 
+// maxDeviceNameLen limits a name typed on a device card.
+const maxDeviceNameLen = 40
+
+// startRename begins editing the name of a device on its card.
+func (a *guiApp) startRename(idx int) {
+	a.renaming = true
+	a.renameIdx = idx
+	a.renameEdit = drazui.NewTextEdit(a.devices[idx].description)
+	a.renameEdit.MaxLen = maxDeviceNameLen
+}
+
+// finishRename ends editing. With save the new name becomes the device's
+// description, on screen and in the config file.
+func (a *guiApp) finishRename(save bool) {
+	if !a.renaming {
+		return
+	}
+	a.renaming = false
+	if !save || a.renameIdx >= len(a.devices) {
+		return
+	}
+	dev := &a.devices[a.renameIdx]
+	text := strings.TrimSpace(a.renameEdit.String())
+	if text == "" || text == dev.description {
+		return
+	}
+	dev.description = text
+	if dev.testCard != nil {
+		dev.testCard.SetRGBA(makeTestCard(text))
+	}
+	name := dev.name
+	go func() {
+		if err := config.SetDeviceDescription(name, text); err != nil {
+			fmt.Printf("Device %s renamed to %q, but not saved: %v\n", name, text, err)
+			return
+		}
+		fmt.Printf("Device %s renamed to %q\n", name, text)
+	}()
+}
+
+// initDefaults sets the startup state of a device from its configuration.
+func (dev *deviceUI) initDefaults() {
+	dev.audioMonitor = true
+	dev.videoMonitor = true
+	dev.overlayOn = config.GetConfig().Overlay.ImagePath != ""
+	dev.setCrtMode(parseCrtMode(dev.device.CrtMode))
+	dev.spectrumMode = dev.device.SoundAnalyzer == "spectrum"
+}
+
+// startScan searches the local network for Ultimate devices in the
+// background. New ones are added to the config; the UI thread picks them up
+// in adoptFoundDevices.
+func (a *guiApp) startScan() {
+	if !a.scanning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer func() {
+			a.scanning.Store(false)
+			a.window.Invalidate()
+		}()
+		var added []string
+		results := commands.ScanAndRegister()
+		for _, r := range results {
+			switch r.Status {
+			case config.DeviceNew:
+				added = append(added, r.Name)
+			case config.DeviceMoved:
+				fmt.Printf("Network scan: %s is now at %s\n", r.Name, r.IP)
+			}
+		}
+		fmt.Printf("Network scan: %d Ultimate device(s) found, %d new\n", len(results), len(added))
+		if len(added) > 0 {
+			a.mu.Lock()
+			a.foundDevices = append(a.foundDevices, added...)
+			a.mu.Unlock()
+		}
+	}()
+}
+
+// adoptFoundDevices appends the devices a scan has added to the device list.
+// It runs on the UI thread; the list only grows within its reserved capacity,
+// so pointers to existing entries stay valid.
+func (a *guiApp) adoptFoundDevices() {
+	a.mu.Lock()
+	names := a.foundDevices
+	a.foundDevices = nil
+	before := len(a.devices)
+	var adopted []*deviceUI
+	for _, name := range names {
+		d := config.GetConfig().Devices[name]
+		if d == nil {
+			continue
+		}
+		if len(a.devices) == cap(a.devices) {
+			fmt.Printf("Device list is full, %s is not shown\n", name)
+			continue
+		}
+		a.devices = append(a.devices, deviceUI{
+			name:        name,
+			description: d.Description,
+			device:      d,
+			// The scan has just talked to it.
+			online:      true,
+			lastChecked: a.now,
+		})
+		dev := &a.devices[len(a.devices)-1]
+		dev.initDefaults()
+		adopted = append(adopted, dev)
+	}
+	if before <= 1 && len(a.devices) > 1 {
+		// More than one device now: show the grid like a multi-device start.
+		a.expanded = false
+	}
+	a.mu.Unlock()
+	for _, dev := range adopted {
+		go a.refreshSidConfig(dev)
+	}
+}
+
 func (a *guiApp) onlineCheckLoop() {
 	a.checkAllDevices()
 	ticker := time.NewTicker(5 * time.Second)
@@ -454,7 +579,11 @@ func (a *guiApp) checkAllDevices() {
 	var anyChanged bool
 	var toStart []int
 	var mu sync.Mutex
-	for i := range a.devices {
+	// A scan can append devices while this runs.
+	a.mu.RLock()
+	count := len(a.devices)
+	a.mu.RUnlock()
+	for i := range count {
 		idx := i
 		wg.Add(1)
 		go func() {

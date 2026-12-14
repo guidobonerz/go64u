@@ -43,6 +43,9 @@ type Config struct {
 	RecordingFolder       string             `yaml:"RecordingFolder"`
 	// RecordSplit makes GUI recordings write video and audio to separate files.
 	RecordSplit bool `yaml:"RecordSplit"`
+	// DisableAutoScan stops the GUI from scanning the local network for
+	// Ultimate devices at startup.
+	DisableAutoScan bool `yaml:"DisableAutoScan"`
 	DownloadFolder        string             `yaml:"DownloadFolder"`
 	SelectedDevice        string             `yaml:"-"`
 	StreamingTargets      map[string]string  `yaml:"StreamingTargets"`
@@ -61,6 +64,9 @@ type Device struct {
 	CrtMode            string          `yaml:"CrtMode"` // off, lite, crt or tv (true = crt)
 	IfOnlineAutostart  bool            `yaml:"IfOnlineAutostart"`
 	IpAddress          string          `yaml:"IpAddress"`
+	// UniqueId is the id the device reports (/v1/info). The network scan
+	// notes it and uses it to recognise the device under a new IP address.
+	UniqueId           string          `yaml:"UniqueId"`
 	AudioPort          int             `yaml:"AudioPort"`
 	VideoPort          int             `yaml:"VideoPort"`
 	DebugPort          int             `yaml:"DebugPort"`
@@ -76,13 +82,15 @@ func GetSelectedDevice() Device {
 
 func ReadConfig() {
 	configFileName := ".go64u.yaml"
-	data, err := os.ReadFile(fmt.Sprintf(".\\%s", configFileName))
+	configPath = fmt.Sprintf(".\\%s", configFileName)
+	data, err := os.ReadFile(configPath)
 	if err != nil {
 		//log.Println("No config file found in application folder.")
 	}
 	if data == nil {
 		configFile := fmt.Sprintf("%s%s", os.Getenv("GO64U_CONFIG_PATH"), configFileName)
 		if configFile != "" {
+			configPath = configFile
 			data, err = os.ReadFile(configFile)
 			if err != nil {
 				//log.Println("No config file found in application folder.")
@@ -101,6 +109,12 @@ func ReadConfig() {
 		}
 		if err != nil {
 			log.Fatalf("Error parsing config file: %v", err)
+		}
+		// Devices without ports, or with ports another device already uses,
+		// get their own port block so two streams never bind the same port.
+		for _, name := range EnsureStreamPorts() {
+			d := config.Devices[name]
+			fmt.Printf("Device %s: stream ports set to %d/%d/%d (video/audio/debug)\n", name, d.VideoPort, d.AudioPort, d.DebugPort)
 		}
 	} else {
 		log.Fatal("Unable to start application. Config not found.")
