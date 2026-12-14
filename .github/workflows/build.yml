@@ -139,11 +139,19 @@ jobs:
           ASSET: ffmpeg-static-${{ matrix.name }}.tar.zst
         run: |
           set -e -o pipefail
-          if ! gh release download ffmpeg-prebuilt \
-                --repo "${{ github.repository }}" \
-                --pattern "$ASSET" --output "$ASSET"; then
-            echo "::error::Prebuilt asset '$ASSET' not found in 'ffmpeg-prebuilt' release."
-            echo "::error::Run: gh workflow run ffmpeg-prebuilt.yml --ref main"
+          # GitHubs Asset-Speicher antwortet gelegentlich mit 5xx/6xx; daher
+          # mehrere Versuche, bevor der Job aufgibt.
+          ok=0
+          for try in 1 2 3 4 5; do
+            if gh release download ffmpeg-prebuilt \
+                  --repo "${{ github.repository }}" \
+                  --pattern "$ASSET" --output "$ASSET" --clobber; then ok=1; break; fi
+            echo "::warning::Download of $ASSET failed (attempt $try of 5), retrying in 30 s."
+            sleep 30
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::Could not download '$ASSET' from the 'ffmpeg-prebuilt' release."
+            echo "::error::If the asset is missing, run: gh workflow run ffmpeg-prebuilt.yml --ref main"
             exit 1
           fi
           mkdir -p ffmpeg-static
@@ -180,11 +188,19 @@ jobs:
           set -e -o pipefail
           export PATH="/mingw64/bin:$PATH"
           # gh.exe is on the runner's Windows PATH (path-type: inherit).
-          if ! gh release download ffmpeg-prebuilt \
-                --repo "${{ github.repository }}" \
-                --pattern "$ASSET" --output "$ASSET"; then
-            echo "::error::Prebuilt asset '$ASSET' not found in 'ffmpeg-prebuilt' release."
-            echo "::error::Run: gh workflow run ffmpeg-prebuilt.yml --ref main"
+          # GitHubs Asset-Speicher antwortet gelegentlich mit 5xx/6xx; daher
+          # mehrere Versuche, bevor der Job aufgibt.
+          ok=0
+          for try in 1 2 3 4 5; do
+            if gh release download ffmpeg-prebuilt \
+                  --repo "${{ github.repository }}" \
+                  --pattern "$ASSET" --output "$ASSET" --clobber; then ok=1; break; fi
+            echo "::warning::Download of $ASSET failed (attempt $try of 5), retrying in 30 s."
+            sleep 30
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::Could not download '$ASSET' from the 'ffmpeg-prebuilt' release."
+            echo "::error::If the asset is missing, run: gh workflow run ffmpeg-prebuilt.yml --ref main"
             exit 1
           fi
           mkdir -p ffmpeg-static
