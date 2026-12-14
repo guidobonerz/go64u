@@ -882,7 +882,7 @@ func (a *guiApp) viewMonitors(ui *drazui.Ui, area *drazui.Rect) {
 			if f.crt {
 				// The GPU does the CRT composition: blank the dark scanlines of
 				// the base layer, then add the dark-scanline layer on top.
-				ui.Image(crtStrip(), cell)
+				ui.Image(crtStrip(f.img.Bounds().Dy()), cell)
 				ui.ImageAdd(dev.texAdd, cell)
 			}
 		}

@@ -46,8 +46,13 @@ type StreamRenderer struct {
 	NoOverlay   string
 	// Source selects what to stream: "" / "ultimate" (default) = C64 video,
 	// "screen" = whole desktop, "window" = the window named by WindowTitle.
-	Source            string
-	WindowTitle       string
+	Source      string
+	WindowTitle string
+	// Standard is the video system of the C64 (see DetectVideoStandard). It
+	// sets the frame rate of the encoder (50 or 60) and the height of the
+	// source picture, and has to be known before Init.
+	Standard          imaging.VideoStandard
+	standardWarned    bool
 	screenCancel      context.CancelFunc
 	screenDone        chan struct{}
 	cancel            context.CancelFunc
@@ -94,7 +99,7 @@ func (d *StreamRenderer) Init() error {
 	d.config = StreamConfig{
 		Width:   outputW,
 		Height:  outputH,
-		FPS:     50,
+		FPS:     d.Standard.FPS(),
 		Bitrate: "4500k",
 	}
 
@@ -200,7 +205,9 @@ func (d *StreamRenderer) srcDims(withOverlay bool) (int, int) {
 		return outputW, outputH
 	}
 
-	return 484, 272
+	// The C64 picture centered in a 16:9 buffer. An NTSC frame has fewer
+	// lines; scaled to the output it fills the same area as a PAL frame.
+	return 484, d.Standard.Lines()
 }
 
 // SplitRecordPaths returns the video and audio file written for recordPath in
@@ -322,6 +329,12 @@ func (d *StreamRenderer) RenderAt(data []byte, captureTime time.Time) bool {
 
 		img := d.reusableImg.Decode(data)
 
+		if std := imaging.StandardOf(data); std != d.Standard && !d.standardWarned {
+			d.standardWarned = true
+			fmt.Printf("Video standard is %s, but the stream was set up for %s: the picture is scaled, the frame rate stays at %d fps\n",
+				std, d.Standard, d.config.FPS)
+		}
+
 		if d.frameCount == 1 {
 			bounds := img.Bounds()
 			fmt.Printf("[Frame %d] Image size: %dx%d\n", d.frameCount, bounds.Dx(), bounds.Dy())
@@ -412,8 +425,9 @@ func (d *StreamRenderer) composeFrameInto(buf []byte, gameImg image.Image, withO
 		dstH = overlay.HEIGHT
 	} else {
 
+		// Same area for PAL and NTSC: the width follows the PAL frame.
 		dstH = outputH
-		dstW = srcW * outputH / srcH
+		dstW = srcW * outputH / imaging.HEIGHT
 		dstX = (outputW - dstW) / 2
 		dstY = 0
 	}
@@ -500,8 +514,17 @@ func (d *StreamRenderer) composeNative(buf []byte, gameImg image.Image) {
 	srcW := bounds.Dx()
 	srcH := bounds.Dy()
 
-	bufW := len(buf) / (srcH * 4)
+	// The buffer has the height of the standard the stream was set up for. A
+	// frame of the other standard is centered, and cropped if it is higher.
+	bufW, bufH := d.srcDims(false)
 	dstX := (bufW - srcW) / 2
+	dstY, skipY := 0, 0
+	if srcH <= bufH {
+		dstY = (bufH - srcH) / 2
+	} else {
+		skipY = (srcH - bufH) / 2
+		srcH = bufH
+	}
 
 	if pal, ok := gameImg.(*image.Paletted); ok {
 		lut := &d.paletteLUT
@@ -511,8 +534,8 @@ func (d *StreamRenderer) composeNative(buf []byte, gameImg image.Image) {
 		minY := bounds.Min.Y
 
 		for y := range srcH {
-			srcRow := (minY+y)*stride + minX
-			rowOff := y * bufW * 4
+			srcRow := (minY+skipY+y)*stride + minX
+			rowOff := (dstY + y) * bufW * 4
 			for x := range srcW {
 				c := lut[pix[srcRow+x]]
 				off := rowOff + (dstX+x)*4
@@ -524,9 +547,9 @@ func (d *StreamRenderer) composeNative(buf []byte, gameImg image.Image) {
 		}
 	} else {
 		for y := range srcH {
-			rowOff := y * bufW * 4
+			rowOff := (dstY + y) * bufW * 4
 			for x := range srcW {
-				r, g, b, a := gameImg.At(bounds.Min.X+x, bounds.Min.Y+y).RGBA()
+				r, g, b, a := gameImg.At(bounds.Min.X+x, bounds.Min.Y+skipY+y).RGBA()
 				off := rowOff + (dstX+x)*4
 				buf[off+0] = byte(b >> 8)
 				buf[off+1] = byte(g >> 8)

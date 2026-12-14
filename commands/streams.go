@@ -154,14 +154,22 @@ func StreamController(streamPlatformName string, record string, noOverlay string
 			time.Now().Format("2006-01-02_15-04-05"))
 	}
 
+	standard, err := streams.DetectVideoStandard(device)
+	if err != nil {
+		fmt.Printf("Could not detect the video standard (%v), assuming PAL\n", err)
+	} else {
+		fmt.Printf("Video standard: %s (%dx%d, %d fps)\n", standard, imaging.WIDTH, standard.Lines(), standard.FPS())
+	}
+
 	renderer := &streams.StreamRenderer{
 		ScaleFactor: 100,
-		Fps:         50,
+		Fps:         standard.FPS(),
 		Url:         url,
 		LogLevel:    config.GetConfig().LogLevel,
 		RecordPath:  recordPath,
 		RecordMode:  record,
-		NoOverlay: noOverlay,
+		NoOverlay:   noOverlay,
+		Standard:    standard,
 	}
 	videoReader := &streams.VideoReader{
 		Device:   device,

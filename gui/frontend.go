@@ -245,6 +245,9 @@ type deviceUI struct {
 	recRenderer  *streams.StreamRenderer
 	castRenderer *streams.StreamRenderer
 	rawFrameCh   chan rawFrameMsg
+	// Video system of the frames on the monitor, detected from the stream
+	// (guarded by guiApp.mu). A recording or cast is set up for it.
+	videoStandard imaging.VideoStandard
 
 	// Cast video source selector: "" / "ultimate" = C64 video, "screen" =
 	// desktop, "window" = the window named by castWindowTitle.
@@ -823,6 +826,10 @@ type guiVideoRenderer struct {
 	nativeFrames [monitorBufs]*image.RGBA
 	backIdx      int
 
+	// Video system of the last frame; the buffers below follow its height.
+	standard     imaging.VideoStandard
+	haveStandard bool
+
 	// CRT layers handed to the GPU (see renderCRT) and their scratch state.
 	crtBase       [monitorBufs]*image.RGBA
 	crtAdd        [monitorBufs]*image.RGBA
@@ -873,6 +880,15 @@ func (r *guiVideoRenderer) Render(data []byte) bool {
 
 	palImg := r.reusableImg.Decode(data)
 
+	if std := imaging.StandardOf(data); !r.haveStandard || std != r.standard {
+		r.haveStandard, r.standard = true, std
+		r.havePrev, r.crtHavePrev = false, false // never merge fields of different height
+		r.app.mu.Lock()
+		r.dev.videoStandard = std
+		r.app.mu.Unlock()
+		fmt.Printf("%s: video standard %s (%dx%d, %d fps)\n", r.dev.name, std, imaging.WIDTH, std.Lines(), std.FPS())
+	}
+
 	// CRT is strictly per-device: each device's frames are rendered with that
 	// device's own toggle, independent of how many devices are streaming.
 	crtOn := r.dev.crtOn
@@ -893,7 +909,7 @@ func (r *guiVideoRenderer) Render(data []byte) bool {
 		}
 		if emit {
 			base := r.crtBase[r.backIdx]
-			if base == nil {
+			if base == nil || base.Bounds() != bright.Bounds() {
 				base = image.NewRGBA(bright.Bounds())
 				r.crtBase[r.backIdx] = base
 			}
@@ -934,16 +950,17 @@ func (r *guiVideoRenderer) Render(data []byte) bool {
 }
 
 func (r *guiVideoRenderer) renderNative(palImg *image.Paletted) *image.RGBA {
+	h := palImg.Bounds().Dy()
 	frame := r.nativeFrames[r.backIdx]
-	if frame == nil {
-		frame = image.NewRGBA(image.Rect(0, 0, imaging.WIDTH, imaging.HEIGHT))
+	if frame == nil || frame.Bounds().Dy() != h {
+		frame = image.NewRGBA(image.Rect(0, 0, imaging.WIDTH, h))
 		r.nativeFrames[r.backIdx] = frame
 	}
 	srcPix := palImg.Pix
 	srcStride := palImg.Stride
 	dstPix := frame.Pix
 	dstStride := frame.Stride
-	for y := range imaging.HEIGHT {
+	for y := range h {
 		srcRow := y * srcStride
 		dstRow := y * dstStride
 		for x := range imaging.WIDTH {
@@ -975,18 +992,26 @@ const (
 //  3. the additive layer  D     (drawn with additive blending)
 //
 // which leaves D on the dark rows and (B-D)+D = B on the bright ones.
-var crtStrip = sync.OnceValue(func() *drazui.Image {
+var crtStrips = map[int]*drazui.Image{} // by picture lines (UI thread only)
+
+// crtStrip returns the strip for a picture of the given number of lines (272
+// on PAL, 240 on NTSC).
+func crtStrip(lines int) *drazui.Image {
+	if strip := crtStrips[lines]; strip != nil {
+		return strip
+	}
 	// One texel per scanline, stretched over the panel: opaque black on
 	// the dark row of each C64 pixel row, transparent on the bright rows.
-	const h = imaging.HEIGHT * videoMonitorScale
+	h := lines * videoMonitorScale
 	pix := make([]byte, h*4)
 	for y := 0; y < h; y += videoMonitorScale {
 		pix[y*4+3] = 255
 	}
 	strip := &drazui.Image{Nearest: true}
 	strip.Set(pix, 1, h)
+	crtStrips[lines] = strip
 	return strip
-})
+}
 
 // crtRowFactors returns the scanline brightness (out of 255) of the dark and
 // the bright rows.
@@ -1004,14 +1029,15 @@ func crtRowFactors() (dark, bright uint16) {
 // resolution. bright is a scratch image that is overwritten by the next call;
 // dark is a ring buffer with alpha 0, ready to be used as the additive layer.
 func (r *guiVideoRenderer) renderCRT(palImg *image.Paletted) (bright, dark *image.RGBA) {
-	const w, h = imaging.WIDTH, imaging.HEIGHT
+	const w = imaging.WIDTH
+	h := palImg.Bounds().Dy() // 272 on PAL, 240 on NTSC
 
-	if r.crtBright == nil {
+	if r.crtBright == nil || r.crtBright.Bounds().Dy() != h {
 		r.crtBright = image.NewRGBA(image.Rect(0, 0, w, h))
 	}
 	bright = r.crtBright
 	dark = r.crtAdd[r.backIdx]
-	if dark == nil {
+	if dark == nil || dark.Bounds().Dy() != h {
 		dark = image.NewRGBA(image.Rect(0, 0, w, h))
 		r.crtAdd[r.backIdx] = dark
 	}
@@ -1022,7 +1048,7 @@ func (r *guiVideoRenderer) renderCRT(palImg *image.Paletted) (bright, dark *imag
 	// Build a thresholded "bright pixels" buffer at native resolution and blur
 	// it; bright areas (text/graphics) then bleed a soft halo into the dark
 	// scanline gaps, the classic CRT phosphor glow.
-	if r.glowSrc == nil {
+	if len(r.glowSrc) != w*h*3 {
 		r.glowSrc = make([]byte, w*h*3)
 		r.glowTmp = make([]byte, w*h*3)
 		r.glowBuf = make([]byte, w*h*3)
@@ -1096,7 +1122,8 @@ func crtBaseLayer(bright, dark, dst *image.RGBA) {
 // field of a pair is stored (returns false); the second is averaged with it in
 // place (returns true), which equals averaging the two composited pictures.
 func (r *guiVideoRenderer) mergeHiresCRT(bright, dark *image.RGBA) bool {
-	if r.crtPrevBright == nil {
+	if r.crtPrevBright == nil || r.crtPrevBright.Bounds() != bright.Bounds() {
+		r.crtHavePrev = false
 		r.crtPrevBright = image.NewRGBA(bright.Bounds())
 		r.crtPrevDark = image.NewRGBA(dark.Bounds())
 	}
@@ -1293,12 +1320,14 @@ func (a *guiApp) startRecording(dev *deviceUI) {
 		config.GetConfig().RecordingFolder,
 		time.Now().Format("2006-01-02_15-04-05"))
 
+	standard := a.videoStandard(dev)
 	renderer := &streams.StreamRenderer{
 		ScaleFactor: 100,
-		Fps:         50,
+		Fps:         standard.FPS(),
 		LogLevel:    config.GetConfig().LogLevel,
 		RecordPath:  recordPath,
 		RecordMode:  recordMode,
+		Standard:    standard,
 	}
 
 	if err := renderer.Init(); err != nil {
@@ -1315,6 +1344,14 @@ func (a *guiApp) startRecording(dev *deviceUI) {
 	a.ensureRawFrameCh(dev)
 
 	fmt.Printf("Recording started: %s (mode: %s)\n", recordPath, recordMode)
+}
+
+// videoStandard returns the video system last seen on the device's monitor
+// stream (PAL until a frame has arrived).
+func (a *guiApp) videoStandard(dev *deviceUI) imaging.VideoStandard {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return dev.videoStandard
 }
 
 func (a *guiApp) ensureRawFrameCh(dev *deviceUI) {
@@ -1363,13 +1400,15 @@ func (a *guiApp) startCasting(dev *deviceUI) {
 		source = streams.SourceUltimate
 	}
 
+	standard := a.videoStandard(dev)
 	renderer := &streams.StreamRenderer{
 		ScaleFactor: 100,
-		Fps:         50,
+		Fps:         standard.FPS(),
 		Url:         url,
 		LogLevel:    config.GetConfig().LogLevel,
 		Source:      source,
 		WindowTitle: dev.castWindowTitle,
+		Standard:    standard,
 	}
 
 	if err := renderer.Init(); err != nil {

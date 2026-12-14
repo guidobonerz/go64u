@@ -17,8 +17,62 @@ import (
 )
 
 const WIDTH = 384
-const HEIGHT = 272
+const HEIGHT = 272 // PAL; the largest picture the device sends
+const HEIGHT_NTSC = 240
 const SIZE = WIDTH * HEIGHT
+
+// VideoStandard is the video system of the machine a frame comes from. The
+// stream does not name it, but a frame has 272 lines on PAL and 240 on NTSC.
+type VideoStandard int
+
+const (
+	PAL VideoStandard = iota
+	NTSC
+)
+
+func (s VideoStandard) String() string {
+	if s == NTSC {
+		return "NTSC"
+	}
+	return "PAL"
+}
+
+// Lines is the number of picture lines of a frame.
+func (s VideoStandard) Lines() int {
+	if s == NTSC {
+		return HEIGHT_NTSC
+	}
+	return HEIGHT
+}
+
+// FPS is the nominal frame rate (the device delivers 50.125 and 59.826).
+func (s VideoStandard) FPS() int {
+	if s == NTSC {
+		return 60
+	}
+	return 50
+}
+
+// StandardOfLines returns the standard of a frame with the given number of
+// lines; ok is false when it is neither a PAL nor an NTSC frame.
+func StandardOfLines(lines int) (s VideoStandard, ok bool) {
+	switch lines {
+	case HEIGHT:
+		return PAL, true
+	case HEIGHT_NTSC:
+		return NTSC, true
+	}
+	return PAL, false
+}
+
+// StandardOf returns the standard of a raw frame (4 bits per pixel) as it
+// comes from the video stream.
+func StandardOf(data []byte) VideoStandard {
+	if len(data) == WIDTH*HEIGHT_NTSC/2 {
+		return NTSC
+	}
+	return PAL
+}
 
 type ImageFormat int
 
@@ -69,7 +123,7 @@ func WriteImage(data []byte, scaleFactor int, format ImageFormat) bool {
 }
 
 func GetImageFromBytes(data []byte, scaleFactor int) image.Image {
-	img := image.NewPaletted(image.Rect(0, 0, WIDTH, HEIGHT), util.GetPalette())
+	img := image.NewPaletted(image.Rect(0, 0, WIDTH, StandardOf(data).Lines()), util.GetPalette())
 	decodeInto(img, data)
 
 	if scaleFactor != 100 {
@@ -80,7 +134,8 @@ func GetImageFromBytes(data []byte, scaleFactor int) image.Image {
 }
 
 type ReusablePalettedImage struct {
-	img *image.Paletted
+	img  *image.Paletted
+	ntsc *image.Paletted // the first 240 lines of img
 }
 
 func NewReusablePalettedImage() *ReusablePalettedImage {
@@ -89,20 +144,30 @@ func NewReusablePalettedImage() *ReusablePalettedImage {
 	}
 }
 
+// Decode returns the picture of a raw frame. Its height follows the frame:
+// 272 lines on PAL, 240 on NTSC. The image is reused by the next call.
 func (r *ReusablePalettedImage) Decode(data []byte) *image.Paletted {
-	decodeInto(r.img, data)
-	return r.img
+	img := r.img
+	if StandardOf(data) == NTSC {
+		if r.ntsc == nil {
+			r.ntsc = &image.Paletted{
+				Pix:     r.img.Pix[:WIDTH*HEIGHT_NTSC],
+				Stride:  r.img.Stride,
+				Rect:    image.Rect(0, 0, WIDTH, HEIGHT_NTSC),
+				Palette: r.img.Palette,
+			}
+		}
+		img = r.ntsc
+	}
+	decodeInto(img, data)
+	return img
 }
 
 func decodeInto(img *image.Paletted, data []byte) {
-	pixelIndex := 0
-	for _, b := range data {
-		img.Pix[pixelIndex] = b & 0x0F
-		pixelIndex++
-		img.Pix[pixelIndex] = (b >> 4) & 0x0F
-		pixelIndex++
-		if pixelIndex >= SIZE {
-			break
-		}
+	pix := img.Pix
+	n := min(len(data), len(pix)/2)
+	for i, b := range data[:n] {
+		pix[2*i] = b & 0x0F
+		pix[2*i+1] = b >> 4
 	}
 }

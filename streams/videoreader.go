@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"drazil.de/go64u/config"
 	"drazil.de/go64u/imaging"
@@ -14,6 +15,52 @@ var framePool = sync.Pool{
 	New: func() any {
 		return make([]byte, imaging.SIZE/2)
 	},
+}
+
+// The video stream sends 4 lines in every packet: 68 packets for a PAL frame
+// (272 lines), 60 for an NTSC frame (240 lines).
+const videoLinesPerPacket = 4
+
+// frameLines returns the number of lines of the frame that ends with a packet
+// starting at line lastLine, and whether all count packets of a PAL or NTSC
+// frame have arrived. Checking the line number as well keeps a PAL frame that
+// lost 8 packets from passing as an NTSC frame.
+func frameLines(lastLine int, count int) (lines int, complete bool) {
+	lines = int(lastLine&0x7fff) + videoLinesPerPacket
+	_, known := imaging.StandardOfLines(lines)
+	return lines, known && count*videoLinesPerPacket == lines
+}
+
+// DetectVideoStandard waits for the end of a frame on the running video
+// stream of the device and tells from its line count whether the machine is
+// PAL or NTSC. Call it after VideoStart and before the stream is read.
+func DetectVideoStandard(device *config.Device) (imaging.VideoStandard, error) {
+	socket := device.VideoUdpConnection
+	if socket == nil {
+		return imaging.PAL, fmt.Errorf("video stream not started")
+	}
+	socket.SetReadDeadline(time.Now().Add(2 * time.Second))
+	defer socket.SetReadDeadline(time.Time{})
+
+	buf := make([]byte, 780)
+	for {
+		n, _, err := socket.ReadFromUDP(buf)
+		if err != nil {
+			return imaging.PAL, err
+		}
+		if n < 12 {
+			continue
+		}
+		line := util.GetWordFromArray(4, buf)
+		if line&0x8000 == 0 {
+			continue
+		}
+		lines := int(line&0x7fff) + videoLinesPerPacket
+		if std, ok := imaging.StandardOfLines(lines); ok {
+			return std, nil
+		}
+		return imaging.PAL, fmt.Errorf("unexpected frame height: %d lines", lines)
+	}
 }
 
 type VideoReader struct {
@@ -67,7 +114,7 @@ func (vr *VideoReader) Read() {
 			}
 
 			if linenumber&0x8000 == 0x8000 {
-				if capture && count == 68 {
+				if _, complete := frameLines(linenumber, count); capture && complete {
 					frameCopy := framePool.Get().([]byte)
 					copy(frameCopy[:offset], imageData[:offset])
 					frameCopy = frameCopy[:offset]
